@@ -52,6 +52,30 @@ function fmtSets(sets, ex) {
     return `${w} × ${g.r.join(',')}`;
   }).join('；');
 }
+// App 內的確認框。不用 window.confirm：iOS 上系統對話框可能被擋或沒跳出來，按了像沒反應。
+function ask(message, okLabel = '確定', danger = false) {
+  return new Promise(resolve => {
+    const el = document.createElement('div');
+    el.className = 'sheet-bg';
+    el.innerHTML = `
+      <div class="sheet" role="dialog" aria-modal="true">
+        <p>${esc(message)}</p>
+        <div class="row end">
+          <button class="btn ghost" data-ans="0">取消</button>
+          <button class="btn ${danger ? 'danger-fill' : 'primary'}" data-ans="1">${esc(okLabel)}</button>
+        </div>
+      </div>`;
+    el.addEventListener('click', ev => {
+      const b = ev.target.closest('[data-ans]');
+      if (!b && ev.target !== el) return;
+      ev.stopPropagation();
+      el.remove();
+      resolve(b?.dataset.ans === '1');
+    });
+    document.body.appendChild(el);
+  });
+}
+
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg;
@@ -180,6 +204,7 @@ function renderWorkout() {
     <div class="wbar">
       <div class="wtitle">${esc(d.title)}</div>
       <div class="elapsed" id="elapsed">0:00</div>
+      <button class="btn ghost danger slim" data-act="discard">放棄</button>
       <button class="btn primary" data-act="finish">完成</button>
     </div>
     ${d.exercises.map((e, ei) => {
@@ -311,10 +336,10 @@ async function finishWorkout() {
   const undone = d.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
   const doneCount = d.exercises.reduce((a, e) => a + e.sets.filter(s => s.done).length, 0);
   if (!doneCount) {
-    if (confirm('一組都還沒打勾。要放棄這場嗎？')) await discardDraft();
+    if (await ask('一組都還沒打勾。要放棄這場嗎？', '放棄這場', true)) await discardDraft();
     return;
   }
-  if (undone && !confirm(`還有 ${undone} 組沒打勾，沒打勾的不會存。確定完成？`)) return;
+  if (undone && !(await ask(`還有 ${undone} 組沒打勾，沒打勾的不會存。確定完成？`, '完成'))) return;
 
   const end = localIso();
   const session = {
@@ -606,7 +631,7 @@ document.addEventListener('click', async ev => {
     await store.kvSet('draft', S.draft);
     location.hash = '#/workout';
   } else if (act === 'resume') { unlockAudio(); location.hash = '#/workout'; }
-  else if (act === 'discard') { if (confirm('放棄進行中的訓練？已打勾的組也不會存。')) await discardDraft(); }
+  else if (act === 'discard') { if (await ask('放棄進行中的訓練？已打勾的組也不會存。', '放棄這場', true)) await discardDraft(); }
   else if (act === 'finish') await finishWorkout();
   else if (act === 'home') location.hash = '#/';
   else if (act === 'check') {
@@ -639,7 +664,7 @@ document.addEventListener('click', async ev => {
   else if (act === 'export') await exportBackup();
   else if (act === 'delsession') {
     const id = b.dataset.id;
-    if (!confirm('刪除這場紀錄？刪了就沒了（除非有備份）。')) return;
+    if (!(await ask('刪除這場紀錄？刪了就沒了（除非有備份）。', '刪除', true))) return;
     await store.deleteSession(id);
     S.sessions = S.sessions.filter(s => s.id !== id);
     renderHistory();
@@ -738,6 +763,15 @@ async function main() {
   S.persist = await store.persist();
   // 本機開發不註冊：先回快取的策略會讓改完的檔案要重新整理兩次才看得到
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // 新版 SW 接手時自動重新載入，不用關掉重開兩次；訓練中不打斷，只提示
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      if (S.draft) { toast('有新版本，練完重開 App 就會更新'); return; }
+      reloading = true;
+      location.reload();
+    });
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 }

@@ -1,6 +1,6 @@
 // 離線用：先回快取（健身房訊號不穩），同時在背景抓新版更新快取 → 下次開啟就是新版。
 // 改了檔案清單或想強制換新時，把 CACHE 的版本號跟著 js/version.js 一起改。
-const CACHE = 'workout-pwa-v0.1.1';
+const CACHE = 'workout-pwa-v0.1.2';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/style.css',
   './js/app.js', './js/version.js', './js/program.js', './js/store.js',
@@ -9,7 +9,10 @@ const SHELL = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' 繞過 HTTP 快取（Pages 送 max-age=600），確保裝進新快取的是新版檔案
+  e.waitUntil(caches.open(CACHE)
+    .then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {

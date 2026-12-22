@@ -135,3 +135,9 @@ textarea { width: 100%; resize: vertical; }
 .tabs a.on { color: var(--accent); font-weight: 600; }
 
 .resume { border: 1px solid var(--accent); }
+
+.btn.slim { padding: 8px 10px; min-height: 40px; font-size: 15px; }
+.btn.danger-fill { background: #c84343; border-color: #c84343; color: #fff; font-weight: 600; }
+.sheet-bg { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, .55); display: flex; align-items: flex-end; justify-content: center; }
+.sheet { width: 100%; max-width: 640px; background: var(--card); border-radius: 16px 16px 0 0; padding: 18px 16px calc(16px + env(safe-area-inset-bottom)); }
+.sheet p { margin: 0 0 6px; font-size: 17px; }
