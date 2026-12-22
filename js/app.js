@@ -2,6 +2,7 @@ import { VERSION } from './version.js';
 import { defaultProgram, routineTitle } from './program.js';
 import * as store from './store.js';
 import { parseWorkouts, mapToProgram } from './engine/parse.js';
+import { parseStrongCsv, looksLikeStrongCsv } from './engine/csv.js';
 import { nextTarget, historyFor, applyStep } from './engine/progression.js';
 import { volume, prs, durationMin, warmupSets, nextRoutineId, lastDateOf } from './engine/stats.js';
 
@@ -392,16 +393,18 @@ function renderSummary(id) {
 
 // ---------------- 紀錄 ----------------
 
+const HIST_PAGE = 40;
 function renderHistory() {
-  const list = [...S.sessions].reverse();
+  const all = [...S.sessions].reverse();
+  const list = all.slice(0, S.histLimit || HIST_PAGE);
   view().innerHTML = `
-    <h2 class="pad">紀錄（${list.length} 場）</h2>
+    <h2 class="pad">紀錄（${all.length} 場）</h2>
     ${list.map(s => `
       <details class="card hist">
         <summary>
           <div><b>${esc(s.title)}</b> <span class="muted">${fmtDate(s.start)}</span></div>
           <div class="muted small">
-            ${s.stats?.durationMin ? `${s.stats.durationMin} 分 · ` : ''}容量 ${(s.stats?.volumeKg ?? volume(s, S.program.exercises, S.settings.bodyweightKg).kg).toLocaleString()} kg${s.stats?.prs?.length ? ` · PR ${s.stats.prs.length}` : ''}${s.source === 'import' ? ' · 匯入' : ''}
+            ${s.stats?.durationMin ? `${s.stats.durationMin} 分 · ` : ''}容量 ${(s.stats?.volumeKg ?? volume(s, S.program.exercises, S.settings.bodyweightKg).kg).toLocaleString()} kg${s.stats?.volumePartial ? '＊' : ''}${s.stats?.prs?.length ? ` · PR ${s.stats.prs.length}` : ''}${s.source === 'import' ? ' · 文字匯入' : s.source === 'csv' ? ' · CSV 匯入' : ''}${s.routineId ? '' : ' · 舊課表'}
           </div>
         </summary>
         <ul class="plan">
@@ -410,6 +413,8 @@ function renderHistory() {
         ${s.warnings?.length ? `<div class="muted small">匯入時的提醒：${esc(s.warnings.join('；'))}</div>` : ''}
         <div class="row end"><button class="btn ghost danger" data-act="delsession" data-id="${esc(s.id)}">刪除這場</button></div>
       </details>`).join('')}
+    ${all.length > list.length ? `<div class="pad"><button class="btn big" data-act="morehist">再顯示 ${Math.min(HIST_PAGE, all.length - list.length)} 場（還有 ${all.length - list.length} 場）</button></div>` : ''}
+    ${all.some(s => s.stats?.volumePartial) ? '<p class="muted small pad">＊容量沒算完整：引體要在設定填體重；舊課表裡現在沒用的動作不知道單位，沒算進去。</p>' : ''}
   `;
 }
 
@@ -421,17 +426,13 @@ function renderSettings() {
   view().innerHTML = `
     <div class="card">
       <h3>匯入 Strong 訓練</h3>
-      <p class="muted small">在 Strong 的訓練紀錄按「分享」→ 複製文字，貼在這裡。一次可以貼好幾場。已經有的場次會自動略過。</p>
-      <textarea id="imptext" rows="6" placeholder="貼上 Strong 分享的文字">${esc(ip?.text || '')}</textarea>
-      <div class="row"><button class="btn" data-act="parse">解析</button></div>
-      ${ip ? `
-        <ul class="plan">
-          ${ip.items.map(s => `<li>
-            <div class="pname">${s.dup ? '<span class="tag">已有</span>' : ''}${s.routineId ? '' : '<span class="tag warn">對不上課表</span>'} ${esc(s.title)} · ${fmtDate(s.start)}</div>
-            <div class="ptarget">${s.exercises.length} 個動作、${s.exercises.reduce((a, e) => a + e.sets.length, 0)} 組${s.warnings.length ? `<br><span class="warn-text">${esc(s.warnings.join('；'))}</span>` : ''}</div>
-          </li>`).join('') || '<li>看不出任何訓練。</li>'}
-        </ul>
-        ${ip.items.some(s => !s.dup) ? `<button class="btn primary" data-act="doimport">匯入 ${ip.items.filter(s => !s.dup).length} 場</button>` : ''}` : ''}
+      <p class="muted small"><b>全部歷史：</b>Strong →「設定」→「匯出 Strong 資料」存成 CSV 檔，在這裡選檔。<br>
+        <b>單場：</b>Strong 的訓練紀錄按「分享」→ 複製文字，貼在下面。<br>已經有的場次會自動略過；之前貼文字匯入的場次會換成 CSV 版（多了時長）。</p>
+      <div class="row"><label class="btn">選 CSV 檔<input type="file" id="impcsv" accept=".csv,text/csv,text/comma-separated-values" hidden></label></div>
+      ${ip?.source === 'csv' ? '' : `
+        <textarea id="imptext" rows="5" placeholder="貼上 Strong 分享的文字">${esc(ip?.text || '')}</textarea>
+        <div class="row"><button class="btn" data-act="parse">解析</button></div>`}
+      ${ip ? renderImportPreview(ip) : ''}
     </div>
 
     <div class="card">
@@ -480,37 +481,85 @@ function renderSettings() {
   `;
 }
 
-function previewImport(text) {
-  const parsed = mapToProgram(parseWorkouts(text), S.program);
-  const ids = new Set(S.sessions.map(s => s.id));
-  const keys = new Set(S.sessions.map(s => `${s.routineId}|${s.start}`));
-  // 同一段文字裡重複貼兩次的也只留一筆
+function renderImportPreview(ip) {
+  const fresh = ip.items.filter(s => !s.dup && !s.replace);
+  const repl = ip.items.filter(s => s.replace);
+  const dups = ip.items.filter(s => s.dup);
+  const todo = fresh.length + repl.length;
+  const matched = ip.items.filter(s => s.routineId).length;
+  const sk = ip.skipped;
+  const range = ip.items.length ? `${ip.items[0].start.slice(0, 10)}～${ip.items[ip.items.length - 1].start.slice(0, 10)}` : '';
+  const big = ip.items.length > 20;
+  const shown = big ? [...fresh, ...repl].sort((a, b) => a.start.localeCompare(b.start)).slice(-10).reverse() : ip.items;
+  return `
+    ${ip.items.length ? `
+      <p class="small">共 ${ip.items.length} 場（${range}）：新增 ${fresh.length}${repl.length ? `、換成 CSV 版 ${repl.length}` : ''}${dups.length ? `、已有 ${dups.length}` : ''}。
+        對得上現在課表的 ${matched} 場${ip.items.length - matched ? `；其餘 ${ip.items.length - matched} 場是舊課表，只當歷史紀錄，不影響輪替和加重` : ''}。
+        ${sk ? `略過：熱身組 ${sk.warmup}、遞減組 ${sk.drop}、休息計時 ${sk.rest}${sk.other ? `、其他 ${sk.other}` : ''}。` : ''}</p>` : ''}
+    <ul class="plan">
+      ${big && shown.length ? '<li class="muted small">最近 10 場：</li>' : ''}
+      ${shown.map(s => `<li>
+        <div class="pname">${s.dup ? '<span class="tag">已有</span>' : s.replace ? '<span class="tag up">換成 CSV 版</span>' : ''}${s.routineId ? '' : '<span class="tag warn">舊課表</span>'} ${esc(s.title)} · ${fmtDate(s.start)}${s.durationMin ? ` · ${s.durationMin} 分` : ''}</div>
+        <div class="ptarget">${s.exercises.length} 個動作、${s.exercises.reduce((a, e) => a + e.sets.length, 0)} 組${!big && s.warnings.length ? `<br><span class="warn-text">${esc(s.warnings.join('；'))}</span>` : ''}</div>
+      </li>`).join('') || '<li>看不出任何訓練。</li>'}
+    </ul>
+    <div class="row">
+      ${todo ? `<button class="btn primary" data-act="doimport">匯入 ${todo} 場</button>` : ''}
+      <button class="btn ghost" data-act="cancelimport">取消</button>
+    </div>`;
+}
+
+/**
+ * 解析要匯入的內容並標出重複。重複以開始時間（到分鐘）判斷：
+ *   已有 App 自己記的或 CSV 匯入的 → 略過
+ *   已有「貼文字匯入」的、這次是 CSV → 換成 CSV 版（多了時長，重量次數已驗證一致）
+ */
+function previewImport(text, source) {
+  let parsed, skipped = null;
+  if (source === 'csv' || looksLikeStrongCsv(text)) {
+    source = 'csv';
+    const r = parseStrongCsv(text);
+    parsed = mapToProgram(r.sessions, S.program, 'csv');
+    skipped = r.skipped;
+  } else {
+    source = 'import';
+    parsed = mapToProgram(parseWorkouts(text), S.program, 'import');
+  }
+  parsed.sort((a, b) => a.start.localeCompare(b.start));
+  const byStart = new Map(S.sessions.map(s => [s.start, s]));
   const seen = new Set();
   const items = parsed.map(s => {
-    const k = `${s.routineId}|${s.start}`;
-    const dup = ids.has(s.id) || keys.has(k) || seen.has(k);
-    seen.add(k);
-    return { ...s, dup };
+    const old = byStart.get(s.start);
+    let dup = seen.has(s.start), replace = null;
+    if (!dup && old) {
+      if (source === 'csv' && old.source === 'import') replace = old.id;
+      else dup = true;
+    }
+    seen.add(s.start);
+    return { ...s, dup, replace };
   });
-  S.importPreview = { text, items };
+  S.importPreview = { source, text: source === 'csv' ? '' : text, items, skipped };
 }
 
 async function doImport() {
-  const items = S.importPreview.items.filter(s => !s.dup).map(({ dup, ...s }) => {
+  const ip = S.importPreview;
+  const items = ip.items.filter(s => !s.dup).map(({ dup, replace, ...s }) => {
     const v = volume(s, S.program.exercises, S.settings.bodyweightKg);
     const r = s.routineId && routineById(s.routineId);
     return {
       ...s,
       title: r ? routineTitle(r, S.program.exercises) : s.title,   // 統一成新名稱，原名留在 origTitle
       origTitle: s.title,
-      stats: { durationMin: null, volumeKg: v.kg, volumePartial: v.partial, prs: [] },
+      stats: { durationMin: s.durationMin ?? null, volumeKg: v.kg, volumePartial: v.partial, prs: [] },
     };
   });
+  const replaced = new Set(ip.items.filter(s => s.replace).map(s => s.replace));
+  for (const id of replaced) await store.deleteSession(id);
   await store.putSessions(items);
-  S.sessions.push(...items);
+  S.sessions = S.sessions.filter(s => !replaced.has(s.id)).concat(items);
   sortSessions();
   S.importPreview = null;
-  toast(`匯入 ${items.length} 場`);
+  toast(`匯入 ${items.length} 場${replaced.size ? `（其中 ${replaced.size} 場換成 CSV 版）` : ''}`);
   renderSettings();
 }
 
@@ -584,6 +633,8 @@ document.addEventListener('click', async ev => {
   else if (act === 'rest-plus') { if (S.draft?.restEnd) { S.draft.restEnd += 30000; S.draft.restAlerted = false; saveDraft(); tick(); } }
   else if (act === 'rest-skip') { if (S.draft) { S.draft.restEnd = null; saveDraft(); tick(); } }
   else if (act === 'parse') { previewImport($('#imptext').value); renderSettings(); }
+  else if (act === 'cancelimport') { S.importPreview = null; renderSettings(); }
+  else if (act === 'morehist') { S.histLimit = (S.histLimit || HIST_PAGE) + HIST_PAGE; const y = window.scrollY; renderHistory(); window.scrollTo(0, y); }
   else if (act === 'doimport') await doImport();
   else if (act === 'export') await exportBackup();
   else if (act === 'delsession') {
@@ -603,6 +654,13 @@ document.addEventListener('change', async ev => {
     S.settings.bodyweightKg = v > 0 ? v : null;
     await store.kvSet('settings', S.settings);
     toast('已存');
+    return;
+  }
+  if (t.id === 'impcsv' && t.files?.[0]) {
+    try {
+      previewImport(await t.files[0].text(), 'csv');
+    } catch (e) { toast(`讀不了這個檔：${e.message}`); S.importPreview = null; }
+    renderSettings();
     return;
   }
   if (t.id === 'restore' && t.files?.[0]) {

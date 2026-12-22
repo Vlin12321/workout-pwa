@@ -1,10 +1,10 @@
 // 離線用：先回快取（健身房訊號不穩），同時在背景抓新版更新快取 → 下次開啟就是新版。
 // 改了檔案清單或想強制換新時，把 CACHE 的版本號跟著 js/version.js 一起改。
-const CACHE = 'workout-pwa-v0.1.0';
+const CACHE = 'workout-pwa-v0.1.1';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/style.css',
   './js/app.js', './js/version.js', './js/program.js', './js/store.js',
-  './js/engine/parse.js', './js/engine/progression.js', './js/engine/stats.js',
+  './js/engine/parse.js', './js/engine/csv.js', './js/engine/progression.js', './js/engine/stats.js',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
 ];
 

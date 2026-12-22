@@ -11,11 +11,12 @@ export function loadKg(w, ex, bodyweightKg) {
   return kg;
 }
 
-/** 總容量（kg）。partial＝有負重動作因為沒體重而沒算進去。 */
+/** 總容量（kg）。partial＝有動作沒算進去（負重動作沒體重、或匯入的舊動作單位未知）。 */
 export function volume(session, exercises, bodyweightKg = null) {
   let kg = 0, partial = false;
   for (const e of session.exercises) {
-    const ex = exercises[e.exId] || { unit: e.unit, kind: 'weighted' };
+    const ex = exercises[e.exId] || (e.unit ? { unit: e.unit, kind: 'weighted' } : null);
+    if (!ex) { partial = true; continue; }
     for (const s of e.sets) {
       const l = loadKg(s.w, ex, bodyweightKg);
       if (l == null) { if (ex.kind === 'added') partial = true; continue; }

@@ -226,30 +226,33 @@ export function convert(w, from, to) {
  * 把 parseWorkouts 的結果對應到課表，轉成 App 存的場次格式。
  * 對不上的課表或動作不丟掉：routineId 為 null、exId 為 null，並寫進 warnings 讓使用者確認。
  */
-export function mapToProgram(parsed, program) {
+export function mapToProgram(parsed, program, source = 'import') {
   return parsed.map(p => {
     const routine = findRoutine(p.title, program);
     const warnings = [...p.warnings];
-    if (!routine) warnings.push(`對不上課表：「${p.title}」`);
+    if (!routine) warnings.push(`對不上課表：「${p.title.trim()}」`);
     const exercises = p.exercises.map(e => {
       const exId = findExercise(e.name, program);
       if (!exId) warnings.push(`對不上動作：「${e.name}」`);
-      const unit = exId ? program.exercises[exId].unit : (e.sets[0]?.unit || 'kg');
+      // CSV 沒有單位（unit: null）：對得上的動作用設定的單位，對不上的留 null＝單位未知
+      const unit = exId ? program.exercises[exId].unit : (e.sets[0]?.unit || null);
       const sets = e.sets.map(s => {
-        if (s.mode !== 'bodyweight' && s.unit !== unit) {
+        if (s.mode !== 'bodyweight' && s.unit && unit && s.unit !== unit) {
           warnings.push(`${e.name}：${s.w} ${s.unit} 換算成 ${unit}`);
+          return { w: convert(s.w, s.unit, unit), r: s.r };
         }
-        return { w: s.mode === 'bodyweight' ? 0 : convert(s.w, s.unit, unit), r: s.r };
+        return { w: s.mode === 'bodyweight' ? 0 : s.w, r: s.r };
       });
       return { exId, name: e.name, unit, sets };
     });
     return {
       id: `imp-${p.date}-${routine?.id || normName(p.title)}`,
       routineId: routine?.id || null,
-      title: p.title,
+      title: p.title.trim(),
       start: p.date,
       end: null,
-      source: 'import',
+      durationMin: p.durationMin ?? null,
+      source,
       link: p.link,
       exercises,
       warnings,
