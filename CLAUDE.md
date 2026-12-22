@@ -23,6 +23,7 @@ index.html / css/style.css / manifest.webmanifest / sw.js / icons/
 js/
   version.js          VERSION
   library.js          內建動作庫（名稱｜部位｜類別），動作選單用；不收有氧、計時、輔助類
+  names.js            動作中文名（動作＋器材對照表組出來）；設定頁切換 中文／English／雙語，app.js 的 nm()（一行）／nmH()（雙語兩行）
   program.js          預設課表（六個、輪替順序）與動作設定（單位、最小級距、自重/負重、休息秒數、匯入別名）
                       只是第一次開 App 的預設值；使用者改過的存在 IndexedDB，不回寫這個檔
   store.js            IndexedDB：kv（program、settings、draft、snapshot）＋ sessions
@@ -44,6 +45,7 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 - 停滯：同重量、**沒做滿**的連續場次中，最好的總次數之後已過 ≥3 場。做滿卻沒加重的場次不算停滯。
 - 第一層只標記停滯，不自動改課表（第二層檢討要使用者按套用，尚未實作）。
 - 課表×動作沒有紀錄（剛換進課表的動作）時，目標改參考其他課表／舊紀錄裡這個動作的最後一場，畫面標「參考其他課表的紀錄」。
+- 「下一場」＝最久沒練的課表（2026-12-22 使用者選的，不照固定輪替；沒練過的最優先）。
 - 休息秒數存在動作上（訓練中改了會記住）；0＝不計時。
 - `tests/progression.test.js` 的 33 列＝企劃「規則試算」表，改規則要讓這張表仍然全過，或先跟使用者確認表要改。
 

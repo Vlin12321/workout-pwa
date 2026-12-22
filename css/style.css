@@ -92,11 +92,18 @@ textarea { width: 100%; resize: vertical; }
 .tlist { display: flex; flex-direction: column; gap: 10px; margin: 0 16px; }
 .tcard { border: 1.5px solid var(--line); border-left-width: 4px; border-radius: 12px; padding: 12px 14px; cursor: pointer; }
 .tcard.next { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.tc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.tc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tc-title { font-size: 18px; font-weight: 800; white-space: nowrap; }
 .tc-title .tag { vertical-align: 2px; margin-left: 6px; }
-.tc-list { color: var(--muted); font-size: 14px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.tc-foot { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.tc-edit { font-size: 15px; padding: 2px 0 2px 12px; }
+.tc-foot { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 2px 0 8px; }
+.tc-foot .up-text { margin-left: 6px; padding: 1px 7px; border-radius: 6px; background: color-mix(in srgb, currentColor 15%, transparent); font-weight: 600; }
+.tc-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 3px 14px; color: var(--muted); font-size: 14px; line-height: 1.35; }
+.tc-list li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 10px; position: relative; }
+.tc-list li::before { content: ''; position: absolute; left: 0; top: .6em; width: 4px; height: 4px; border-radius: 50%; background: var(--line); }
+small.en { display: block; font-size: 12.5px; font-weight: 400; color: var(--muted); margin-top: 1px; }
+.pk-sub { display: flex; justify-content: space-between; gap: 8px; }
+.pk-used { text-align: right; white-space: nowrap; margin-left: auto; }
 .resume { border-color: var(--accent); }
 
 /* 歷程 */
@@ -220,7 +227,7 @@ textarea { width: 100%; resize: vertical; }
 .pk-letter { color: var(--muted); font-size: 17px; padding: 14px 0 4px; border-bottom: 1px solid var(--line2); scroll-margin-top: 150px; }
 .pk-item { display: flex; gap: 14px; align-items: center; width: calc(100% - 18px); font: inherit; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line2); color: var(--text); padding: 10px 0; cursor: pointer; }
 .pk-av { flex: none; width: 46px; height: 46px; border-radius: 10px; background: var(--raise); display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 800; color: var(--muted); }
-.pk-txt { display: flex; flex-direction: column; min-width: 0; }
+.pk-txt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .pk-txt b { font-size: 17px; }
 .pk-txt span { color: var(--muted); font-size: 14px; }
 .azbar { position: fixed; right: 2px; top: 50%; transform: translateY(-40%); display: flex; flex-direction: column; z-index: 3; }

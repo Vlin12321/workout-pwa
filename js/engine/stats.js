@@ -80,12 +80,11 @@ export function warmupSets(workWeight, ex, mode) {
 // ---- 課表輪替 ----
 
 /** 下一個該練的課表：最後一場的下一個；沒有紀錄就第一個。 */
+/** 下一場＝最久沒練的課表（沒練過的最優先；一樣久照課表順序）。不照固定輪替，因為實際上常常跳著練。 */
 export function nextRoutineId(routines, sessions) {
-  const done = sessions.filter(s => s.routineId && routines.some(r => r.id === s.routineId))
-    .sort((a, b) => String(a.start).localeCompare(String(b.start)));
-  if (!done.length) return routines[0].id;
-  const i = routines.findIndex(r => r.id === done[done.length - 1].routineId);
-  return routines[(i + 1) % routines.length].id;
+  const last = new Map(routines.map(r => [r.id, '']));
+  for (const s of sessions) if (last.has(s.routineId) && String(s.start) > last.get(s.routineId)) last.set(s.routineId, String(s.start));
+  return routines.reduce((best, r) => (last.get(r.id) < last.get(best.id) ? r : best), routines[0]).id;
 }
 
 export function lastDateOf(routineId, sessions) {

@@ -1,5 +1,6 @@
 import { VERSION } from './version.js';
 import { LIBRARY, PARTS, CATS, kindOfCat } from './library.js';
+import { zhName } from './names.js';
 import { defaultProgram, routineTitle } from './program.js';
 import * as store from './store.js';
 import { parseWorkouts, mapToProgram, normName, findExercise } from './engine/parse.js';
@@ -114,6 +115,20 @@ const sortSessions = () => S.sessions.sort((a, b) => String(a.start).localeCompa
 const exOf = e => S.program.exercises[e.exId] || { name: e.name, unit: e.unit || '', kind: 'weighted' };
 const getPrIdx = () => (S.prIdx ||= prIndex(S.sessions, S.program.exercises));
 const saveProgram = () => store.kvSet('program', S.program);
+// 動作名稱語系：zh／en／both（設定頁切換）。nm＝一行文字（雙語時只放中文，用在擠的地方）；nmH＝雙語時中文＋英文小字
+const lang = () => S.settings.lang || 'both';
+const nm = name => (lang() === 'en' ? name : zhName(name) || name);
+const nmH = name => {
+  const zh = lang() !== 'en' && zhName(name);
+  if (!zh) return esc(name);
+  return lang() === 'both' ? `${esc(zh)}<small class="en">${esc(name)}</small>` : esc(zh);
+};
+/** 畫面上顯示的課表名稱（存進紀錄的 title 還是 routineTitle 的英文簡稱）：中文時用動作中文名 */
+const routineLabel = r => {
+  if (lang() === 'en') return routineTitle(r, S.program.exercises);
+  const ids = r.titleEx || r.items.slice(0, r.mainCount).map(i => i.ex);
+  return `${r.base}｜${ids.map(id => { const e = S.program.exercises[id]; return e ? zhName(e.name) || e.short || e.name : id; }).join('＋')}`;
+};
 const bigTitle = t => `<div class="title-row"><h1 class="big-title">${t}</h1><span class="ver">v${VERSION}</span></div>`;
 
 // ---------------- 規則 ----------------
@@ -171,11 +186,12 @@ function renderStart() {
   const routines = S.program.routines;
   const nextId = nextRoutineId(routines, S.sessions);
   const byName = S.settings.startSort === 'name';
-  // 日期：照輪替順序從「下一場」排到「剛練完」；名稱：照課表名稱
-  const i0 = Math.max(0, routines.findIndex(r => r.id === nextId));
-  const list = byName
-    ? [...routines].sort((a, b) => a.base.localeCompare(b.base, 'zh-Hant') || routines.indexOf(a) - routines.indexOf(b))
-    : routines.map((_, k) => routines[(i0 + k) % routines.length]);
+  // 日期：上次練的日期由舊到新（最久沒練＝下一場在最上面，剛練完在最下面）；沒練過的排最前；名稱：照課表名稱
+  const lastOf = new Map(routines.map(r => [r.id, lastDateOf(r.id, S.sessions) || '']));
+  const order = (a, b) => routines.indexOf(a) - routines.indexOf(b);
+  const list = [...routines].sort(byName
+    ? (a, b) => a.base.localeCompare(b.base, 'zh-Hant') || order(a, b)
+    : (a, b) => lastOf.get(a.id).localeCompare(lastOf.get(b.id)) || order(a, b));
   view().innerHTML = `
     ${bigTitle('開始鍛鍊')}
     ${S.draft ? `
@@ -195,15 +211,16 @@ function renderStart() {
     </div>
     <div class="tlist">
       ${list.map(r => {
-        const last = lastDateOf(r.id, S.sessions);
+        const last = lastOf.get(r.id);
         const nInc = r.items.length ? planFor(r.id).filter(p => p.res.increase).length : 0;
         return `
         <div class="tcard ${r.id === nextId ? 'next' : ''}" data-act="preview" data-rid="${r.id}">
           <div class="tc-head">
             <div class="tc-title">${esc(r.base)}${r.id === nextId ? '<span class="tag blue">下一場</span>' : ''}</div>
-            <div class="tc-foot">${ICON.clock}${last ? `${fmtDate(last, false)} · ${daysAgo(last)}` : '還沒練過'}${nInc ? `<span class="up-text"> · ↑${nInc}</span>` : ''}</div>
+            <button class="link tc-edit" data-act="tedit" data-rid="${r.id}">編輯</button>
           </div>
-          <div class="tc-list">${esc(r.items.map(i => S.program.exercises[i.ex]?.name || i.ex).join(', ') || '（還沒有動作）')}</div>
+          <div class="tc-foot">${ICON.clock}${last ? `${fmtDate(last, false)} · ${daysAgo(last)}` : '還沒練過'}${nInc ? `<span class="up-text">${nInc} 項要加重</span>` : ''}</div>
+          <ul class="tc-list">${r.items.map(i => `<li>${esc(nm(S.program.exercises[i.ex]?.name || i.ex))}</li>`).join('') || '<li>（還沒有動作）</li>'}</ul>
         </div>`;
       }).join('')}
     </div>
@@ -221,12 +238,12 @@ function openPreview(rid) {
   openSheet(`
     <div class="sh-head"><button class="link" data-s="close">關閉</button><b>${esc(r.base)}</b><button class="link" data-s="edit">編輯</button></div>
     <div class="sh-body">
-      <h2>${esc(routineTitle(r, S.program.exercises))}</h2>
+      <h2>${esc(routineLabel(r))}</h2>
       <div class="muted small">第 ${routines.indexOf(r) + 1} 場／${routines.length}${last ? ` · 上次練：${fmtDate(last, false)}，${daysAgo(last)}` : ' · 還沒練過'}${nInc ? ` · <b class="up-text">${nInc} 個動作要加重</b>` : ''}</div>
       <ul class="plan">
         ${plan.map(p => `
           <li>
-            <div class="pname">${esc(p.ex.name)} ${badge(p.res)}</div>
+            <div class="pname">${nmH(p.ex.name)} ${badge(p.res)}</div>
             <div class="ptarget">${esc(targetText(p))}</div>
             ${p.other ? '<div class="muted small">這個課表還沒做過，參考其他課表的紀錄</div>' : ''}
           </li>`).join('') || '<li class="muted">這個課表還沒有動作，按「編輯」加。</li>'}
@@ -237,7 +254,7 @@ function openPreview(rid) {
     full: true,
     onAct: async (a, b, close) => {
       if (a === 'close') close();
-      else if (a === 'edit') { close(); S.openRoutine = routines.indexOf(r); location.hash = '#/settings'; }
+      else if (a === 'edit') { close(); S.scrollRoutine = true; S.openRoutine = routines.indexOf(r); location.hash = '#/settings'; }
       else if (a === 'start') { close(); await startWorkout(rid); }
     },
   });
@@ -318,7 +335,7 @@ function renderWorkout() {
       return `
       <section class="ex" data-ei="${ei}">
         <div class="ex-head">
-          <h3 class="exname">${esc(e.name)}</h3>
+          <h3 class="exname">${nmH(e.name)}</h3>
           <button class="pill" data-act="rest" aria-label="休息時間">⏱ ${fmtRest(restOf(e))}</button>
           <button class="pill" data-act="exmenu" aria-label="動作選單">•••</button>
         </div>
@@ -436,7 +453,7 @@ async function setStep(ei, step) {
   }
   saveDraft();
   renderWorkout();
-  toast(`記住了：${e.name} 一格 ${step} ${e.unit}`);
+  toast(`記住了：${nm(e.name)} 一格 ${step} ${e.unit}`);
 }
 
 /** 休息時間選單：選了就記到這個動作，下次也用。 */
@@ -446,7 +463,7 @@ function openRestSheet(ei) {
   const opts = [0, 30, 60, 90, 120, 150, 180, 240, 300];
   openSheet(`
     <div class="sh-head"><span></span><b>休息時間</b><span></span></div>
-    <p class="muted small">${esc(e.name)}。選了會記住，之後練這個動作也用這個時間。</p>
+    <p class="muted small">${esc(nm(e.name))}。選了會記住，之後練這個動作也用這個時間。</p>
     <div class="restgrid">
       ${opts.map(s => `<button class="btn ${s === cur ? 'primary' : ''}" data-s="set" data-sec="${s}">${fmtRest(s)}</button>`).join('')}
     </div>
@@ -465,7 +482,7 @@ function openRestSheet(ei) {
       if (S.program.exercises[e.exId]) { S.program.exercises[e.exId].rest = sec; await saveProgram(); }
       for (const o of S.draft.exercises) if (o.exId === e.exId) o.rest = sec;
       saveDraft(); renderWorkout();
-      toast(`${e.name} 休息 ${fmtRest(sec)}`);
+      toast(`${nm(e.name)} 休息 ${fmtRest(sec)}`);
     },
   });
 }
@@ -504,7 +521,7 @@ function openExMenu(ei) {
   const d = S.draft;
   const e = d.exercises[ei];
   openSheet(`
-    <div class="sh-head"><span></span><b>${esc(e.name)}</b><span></span></div>
+    <div class="sh-head"><span></span><b>${esc(nm(e.name))}</b><span></span></div>
     <div class="menu">
       <button data-s="swap">換動作</button>
       <button data-s="rest">休息時間（${fmtRest(restOf(e))}）</button>
@@ -682,7 +699,7 @@ function pickExercise(title = '選動作') {
     let shown = [];
     const draw = () => {
       const nq = normName(q.value);
-      shown = all.filter(it => (!nq || normName(it.name).includes(nq)) && (!fp.value || it.part === fp.value) && (!fc.value || it.cat === fc.value));
+      shown = all.filter(it => (!nq || normName(it.name).includes(nq) || (zhName(it.name) || '').includes(q.value.trim())) && (!fp.value || it.part === fp.value) && (!fc.value || it.cat === fc.value));
       const az = fs.value === 'az';
       if (fs.value === 'n') shown.sort((a, b) => b.n - a.n);
       else if (fs.value === 'last') shown.sort((a, b) => b.last.localeCompare(a.last));
@@ -691,10 +708,11 @@ function pickExercise(title = '選動作') {
       shown.forEach((it, i) => {
         const l = letterOf(it.name);
         if (az && l !== cur) { html += `<div class="pk-letter" data-az="${l}">${l}</div>`; letters.push(l); cur = l; }
-        const sub = [PARTS[it.part] || '其他', CATS[it.cat], it.n ? `練過 ${it.n} 場` : '', it.last ? `最近 ${it.last.slice(0, 7)}` : ''].filter(Boolean).join(' · ');
+        const sub = [PARTS[it.part] || '其他', CATS[it.cat]].filter(Boolean).join(' · ');
+        const used = [it.n ? `練過 ${it.n} 場` : '', it.last ? `最近 ${it.last.slice(0, 7)}` : ''].filter(Boolean).join(' · ');
         html += `<button class="pk-item" data-s="pick" data-i="${i}">
           <span class="pk-av">${esc(it.name[0])}</span>
-          <span class="pk-txt"><b>${esc(it.name)}</b><span>${esc(sub)}</span></span>
+          <span class="pk-txt"><b>${nmH(it.name)}</b><span class="pk-sub"><span>${esc(sub)}</span>${used ? `<span class="pk-used">${esc(used)}</span>` : ''}</span></span>
         </button>`;
       });
       if (!shown.length) html = `<p class="muted pad">找不到。${q.value.trim() ? `按右上「新增」建立「${esc(q.value.trim())}」。` : ''}</p>`;
@@ -768,7 +786,7 @@ function statsRow(s, prCount) {
   const vol = s.stats?.volumeKg ?? volume(s, S.program.exercises, S.settings.bodyweightKg).kg;
   return `<div class="hstats">
     ${dur ? `<span>${ICON.clock}${fmtDur(dur)}</span>` : ''}
-    <span>${ICON.weight}${vol.toLocaleString()} kg${s.stats?.volumePartial ? '＊' : ''}</span>
+    <span>${ICON.weight}${vol.toLocaleString()} kg</span>
     <span>${ICON.trophy}${prCount} PR</span></div>`;
 }
 
@@ -779,7 +797,7 @@ function detailBody(s) {
     const show1rm = ex.kind === 'weighted' && ex.unit;
     return `
       <div class="dex">
-        <div class="dex-h"><b>${esc(ex.name)}</b><span>${show1rm ? '1RM' : ''}</span></div>
+        <div class="dex-h"><b>${nmH(ex.name)}</b><span>${show1rm ? '1RM' : ''}</span></div>
         ${e.sets.map((st, si) => {
           const tags = pr?.marks?.[ei]?.[si];
           return `<div class="dset"><span class="idx">${si + 1}</span><span>${esc(setLabel(st, ex))}</span><span class="d1">${show1rm ? Math.round(e1rm(Number(st.w) || 0, st.r)) : ''}</span></div>
@@ -800,7 +818,6 @@ function renderSummary(id) {
       <div class="hc-title">${esc(s.title)}</div>
       <div class="hc-date">${fmtLong(s.start)} 開始</div>
       ${statsRow(s, getPrIdx().get(s.id)?.count || 0)}
-      ${s.stats?.volumePartial ? '<div class="muted small">＊引體沒算進容量：到設定填體重就會算。</div>' : ''}
       ${detailBody(s)}
     </div>
     ${r ? `
@@ -814,7 +831,7 @@ function renderSummary(id) {
           else if (res.needsStep) line = `↑ ${fmtW(res.lastTop)} ${ex.unit} → 加最小一格（下次開始時設定這台的級距）`;
           else if (res.increase) line = `↑ ${ex.kind === 'added' ? '+' : ''}${fmtW(res.lastTop)} → ${ex.kind === 'added' ? '+' : ''}${fmtW(res.nextWeight)} ${ex.unit}`;
           else line = targetText(p);
-          return `<li><div class="pname">${esc(ex.name)} ${badge(res)}</div><div class="ptarget">${esc(line)}</div></li>`;
+          return `<li><div class="pname">${nmH(ex.name)} ${badge(res)}</div><div class="ptarget">${esc(line)}</div></li>`;
         }).join('')}
       </ul>
     </div>` : ''}
@@ -838,7 +855,7 @@ function histCard(s, prCount) {
         ${s.exercises.map(e => {
           const ex = exOf(e);
           const b = bestSet(e.sets, ex);
-          return `<div class="hc-ex">${e.sets.length} × ${esc(ex.name)}</div><div class="hc-best">${b ? esc(setLabel(b, ex)) : ''}</div>`;
+          return `<div class="hc-ex">${e.sets.length} × ${esc(nm(ex.name))}</div><div class="hc-best">${b ? esc(setLabel(b, ex)) : ''}</div>`;
         }).join('')}
       </div>
     </div>`;
@@ -859,7 +876,6 @@ function renderHistory() {
     ${all.length ? `<div class="muted small pad">共 ${all.length} 場</div>` : '<div class="card">還沒有紀錄。到「設定」選 Strong 匯出的 CSV，就會把全部歷史匯進來。</div>'}
     ${body}
     ${all.length > list.length ? `<div class="pad"><button class="btn big" data-act="morehist">再顯示 ${Math.min(HIST_PAGE, all.length - list.length)} 場（還有 ${all.length - list.length} 場）</button></div>` : ''}
-    ${all.some(s => s.stats?.volumePartial) ? '<p class="muted small pad">＊容量沒算完整：引體要在設定填體重；舊動作沒建立的話不知道單位，沒算進去。</p>' : ''}
   `;
 }
 
@@ -921,10 +937,10 @@ function renderSettings() {
       <p class="muted small">換動作、加減動作、調順序；組數、次數上限改了，下一場的目標就照新的算。</p>
       ${P.routines.map((r, ri) => `
         <details class="sub" data-ri="${ri}" ${S.openRoutine === ri ? 'open' : ''}>
-          <summary>${esc(routineTitle(r, P.exercises))}</summary>
+          <summary>${esc(routineLabel(r))}</summary>
           ${r.items.map((it, ii) => `
             <div class="titem" data-ri="${ri}" data-ii="${ii}">
-              <div class="ti-name">${esc(P.exercises[it.ex]?.name || it.ex)}</div>
+              <div class="ti-name">${nmH(P.exercises[it.ex]?.name || it.ex)}</div>
               <div class="ti-row">
                 <label>組 <input data-cfg="sets" data-ri="${ri}" data-ii="${ii}" inputmode="numeric" value="${it.sets}"></label>
                 <label>上限 <input data-cfg="repMax" data-ri="${ri}" data-ii="${ii}" inputmode="numeric" value="${it.repMax}"></label>
@@ -943,12 +959,19 @@ function renderSettings() {
         <table class="cfg">
           <tr><th>動作</th><th>單位</th><th>一格</th><th>休息</th></tr>
           ${Object.entries(P.exercises).map(([id, e]) => `
-            <tr><td>${esc(e.name)}</td>
+            <tr><td>${nmH(e.name)}</td>
               <td><select data-ex="${id}" data-f="unit"><option ${e.unit === 'kg' ? 'selected' : ''}>kg</option><option ${e.unit === 'lb' ? 'selected' : ''}>lb</option></select></td>
               <td><input data-ex="${id}" data-f="step" inputmode="decimal" value="${fmtW(e.step)}" placeholder="?"></td>
               <td><input data-ex="${id}" data-f="rest" inputmode="numeric" value="${e.rest}"></td></tr>`).join('')}
         </table>
       </details>
+    </div>
+
+    <div class="card">
+      <h3>動作名稱</h3>
+      <div class="seg" role="group" aria-label="動作名稱語系">
+        ${[['zh', '中文'], ['en', 'English'], ['both', '中英雙語']].map(([v, t]) => `<button class="${lang() === v ? 'on' : ''}" data-act="lang" data-v="${v}">${t}</button>`).join('')}
+      </div>
     </div>
 
     <div class="card">
@@ -981,7 +1004,7 @@ async function templateAction(act, b) {
     const j = act === 't-up' ? ii - 1 : ii + 1;
     [r.items[ii], r.items[j]] = [r.items[j], r.items[ii]];
   } else if (act === 't-del') {
-    if (!(await ask(`從 ${r.base} 刪掉 ${P.exercises[r.items[ii].ex]?.name}？過去的紀錄不會刪。`, '刪除', true))) return;
+    if (!(await ask(`從 ${r.base} 刪掉 ${nm(P.exercises[r.items[ii].ex]?.name || '')}？過去的紀錄不會刪。`, '刪除', true))) return;
     r.items.splice(ii, 1);
     fixTitleEx(r);
   } else if (act === 't-swap') {
@@ -1113,6 +1136,8 @@ function render() {
   else renderStart();
   tick();
   window.scrollTo(0, 0);
+  if (S.scrollRoutine && h === '#/settings') document.querySelector(`details[data-ri="${S.openRoutine}"]`)?.scrollIntoView({ block: 'start' });
+  S.scrollRoutine = false;
 }
 
 document.addEventListener('click', async ev => {
@@ -1123,6 +1148,8 @@ document.addEventListener('click', async ev => {
   const ei = exEl ? Number(exEl.dataset.ei) : null;
 
   if (act === 'preview') openPreview(b.dataset.rid);
+  else if (act === 'tedit') { S.scrollRoutine = true; S.openRoutine = S.program.routines.findIndex(r => r.id === b.dataset.rid); location.hash = '#/settings'; }
+  else if (act === 'lang') { S.settings.lang = b.dataset.v; await store.kvSet('settings', S.settings); renderSettings(); }
   else if (act === 'tsort') { S.settings.startSort = b.dataset.v; await store.kvSet('settings', S.settings); renderStart(); }
   else if (act === 'empty') await startWorkout(null);
   else if (act === 'resume') { unlockAudio(); location.hash = '#/workout'; }
