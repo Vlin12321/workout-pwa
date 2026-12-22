@@ -9,6 +9,7 @@ import { nextTarget, historyFor, applyStep } from './engine/progression.js';
 import { volume, prs, durationMin, warmupSets, nextRoutineId, lastDateOf, prIndex, bestSet, e1rm } from './engine/stats.js';
 import { PART_LIST, partSets, roundSessions, roundCount, partStatus } from './engine/parts.js';
 import { compareSets, suggest, applySuggestion, pinActive, stallAfterReduce } from './engine/review.js';
+import { exerciseIndex, trendOf, lastMonths, niceTicks } from './engine/trend.js';
 
 // ---------------- 狀態 ----------------
 
@@ -22,6 +23,9 @@ const S = {
   prIdx: null,         // 逐組 PR 標記（快取；場次或動作變了就清掉）
   statRound: 0,        // 統計頁：0＝最近一輪，往前翻 +1
   statOpen: new Set(), // 統計頁：展開來源動作的部位
+  statOld: false,      // 統計頁：展開不在課表裡的舊動作
+  trendRange: 12,      // 趨勢圖：最近幾個月（null＝全部）
+  trendMetric: 'e1rm', // 趨勢圖：e1rm 估計 1RM（預設：次數組合不同也能比）｜top 最重組
 };
 
 const $ = sel => document.querySelector(sel);
@@ -1326,7 +1330,7 @@ function detailBody(s) {
     const show1rm = ex.kind === 'weighted' && ex.unit;
     return `
       <div class="dex">
-        <div class="dex-h"><b>${nmH(ex.name)}</b><span>${show1rm ? '1RM' : ''}</span></div>
+        <div class="dex-h"><b class="tr-link" data-act="trend" data-key="${esc(e.exId || `n:${e.name}`)}">${nmH(ex.name)}</b><span>${show1rm ? '1RM' : ''}</span></div>
         ${(e.extra || []).map(st => `<div class="dset extra"><span class="idx t-${st.t}">${st.t === 'w' ? 'W' : 'D'}</span><span>${esc(setLabel(st, ex))}</span><span class="d1"></span></div>`).join('')}
         ${e.sets.map((st, si) => {
           const tags = pr?.marks?.[ei]?.[si];
@@ -1478,7 +1482,102 @@ function renderStats() {
       ${missing.length ? `<div class="warn-text small">這一輪沒有：${missing.map(id => esc(routineById(id)?.base || id)).join('、')}</div>` : ''}
       <div class="pt-list">${rows}</div>
       ${unknown.length ? `<div class="muted small">認不出部位、沒算進去：${unknown.map(n => esc(nm(n))).join('、')}</div>` : ''}` : '<p class="muted">還沒有紀錄。</p>'}
+    </div>
+    ${trendListCard()}`;
+}
+
+/** 統計頁下半：動作清單（現在課表裡的照課表順序，其他舊動作收起來），點了開趨勢圖。 */
+function trendListCard() {
+  const idx = exerciseIndex(S.sessions);
+  if (!idx.length) return '';
+  const byKey = new Map(idx.map(x => [x.key, x]));
+  const inProg = [];
+  for (const r of S.program.routines) for (const it of r.items) if (byKey.has(it.ex) && !inProg.includes(it.ex)) inProg.push(it.ex);
+  const others = idx.filter(x => !inProg.includes(x.key));
+  const row = x => {
+    const ex = x.exId ? exOf({ exId: x.exId, name: x.name }) : { name: x.name, kind: 'weighted', unit: '' };
+    const pts = trendOf(S.sessions, x.key);
+    const last = pts[pts.length - 1];
+    const val = ex.kind === 'bodyweight' ? `${last.reps} 下` : `${ex.kind === 'added' ? '+' : ''}${fmtW(last.top)}${ex.unit ? ` ${ex.unit}` : ''}`;
+    return `<li class="tr-row" data-act="trend" data-key="${esc(x.key)}"><div class="pname"><span>${esc(nm(ex.name))}</span><span class="muted small">${val}</span></div><div class="ptarget">${x.count} 場 · 最近 ${md(x.last)}</div></li>`;
+  };
+  return `
+    <div class="card">
+      <h3>動作趨勢</h3>
+      <p class="muted small">點一個動作看重量變化（跨課表都算）。右邊是最近一場的最重組。</p>
+      <ul class="plan">${inProg.map(k => row(byKey.get(k))).join('')}</ul>
+      ${others.length ? `<button class="btn ghost chip" data-act="trold">${S.statOld ? '收起' : `其他動作（舊紀錄）${others.length} 個`}</button>
+        ${S.statOld ? `<ul class="plan">${others.map(row).join('')}</ul>` : ''}` : ''}
     </div>`;
+}
+
+/** 趨勢圖：每場一點，單一折線（一個 y 軸）；點圖上任一處看最近的那場。 */
+function openTrend(key) {
+  const pts = trendOf(S.sessions, key);
+  if (!pts.length) return;
+  const e0 = S.sessions.flatMap(s => s.exercises).find(e => (e.exId || `n:${e.name}`) === key);
+  const ex = e0.exId ? exOf(e0) : { name: e0.name, kind: 'weighted', unit: e0.unit || '' };
+  const metrics = ex.kind === 'bodyweight' ? [['reps', '最多次數']] : ex.kind === 'added' ? [['top', '最重組（負重）']] : [['e1rm', '估計 1RM'], ['top', '最重組']];
+  const sheet = openSheet('<div class="tr-wrap"></div>', {
+    full: true,
+    onAct: (a, b, close) => {
+      if (a === 'close') close();
+      else if (a === 'rng') { S.trendRange = b.dataset.v === 'all' ? null : Number(b.dataset.v); draw(); }
+      else if (a === 'met') { S.trendMetric = b.dataset.v; draw(); }
+    },
+  });
+  const wrap = sheet.el.querySelector('.tr-wrap');
+  let sel = null;
+  function draw() {
+    const metric = metrics.some(m => m[0] === S.trendMetric) ? S.trendMetric : metrics[0][0];
+    const unit = metric === 'reps' ? '下' : ex.unit || '';
+    const fmtV = v => (metric === 'reps' ? `${v} 下` : `${ex.kind === 'added' ? '+' : ''}${fmtW(v)}${unit ? ` ${unit}` : ''}`);
+    let P = lastMonths(pts, S.trendRange);
+    if (!P.length) P = pts.slice(-1);
+    if (sel == null || sel >= P.length) sel = P.length - 1;
+    const W = 340, H = 190, L = 40, R = 12, T = 12, B = 24;
+    const vals = P.map(p => p[metric]);
+    const { lo, hi, ticks } = niceTicks(Math.min(...vals), Math.max(...vals));
+    const t0 = new Date(P[0].start).getTime(), t1 = new Date(P[P.length - 1].start).getTime();
+    const X = p => (t1 === t0 ? (L + W - R) / 2 : L + ((new Date(p.start).getTime() - t0) / (t1 - t0)) * (W - L - R));
+    const Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+    const span = (t1 - t0) / 86400000;
+    const xl = iso => { const d = new Date(iso); return span > 400 ? `${String(d.getFullYear()).slice(2)}/${d.getMonth() + 1}` : `${d.getMonth() + 1}/${d.getDate()}`; };
+    const xIdx = P.length > 1 ? [0, Math.round((P.length - 1) / 3), Math.round((P.length - 1) * 2 / 3), P.length - 1].filter((v, i, a) => a.indexOf(v) === i) : [0];
+    const path = P.map((p, i) => `${i ? 'L' : 'M'}${X(p).toFixed(1)},${Y(p[metric]).toFixed(1)}`).join('');
+    const sp = P[sel];
+    const first = P[0][metric], last = P[P.length - 1][metric], dlt = Math.round((last - first) * 100) / 100;
+    const rb = sp.routineId && routineById(sp.routineId);
+    wrap.innerHTML = `
+      <div class="sh-head"><button class="xbtn" data-s="close" aria-label="關閉">✕</button><b>${esc(nm(ex.name))}</b><span></span></div>
+      <div class="tr-ctl">
+        <div class="seg" role="group" aria-label="期間">${[[3, '3 個月'], [12, '1 年'], ['all', '全部']].map(([v, l]) => `<button data-s="rng" data-v="${v}" class="${(S.trendRange ?? 'all') === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+        ${metrics.length > 1 ? `<div class="seg" role="group" aria-label="指標">${metrics.map(([v, l]) => `<button data-s="met" data-v="${v}" class="${metric === v ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}
+      </div>
+      <div class="tr-read"><b>${fmtV(sp[metric])}</b> <span class="muted">${md(sp.start)}${rb ? ` · ${esc(rb.base)}` : ''}</span><div class="muted small">${esc(fmtSets(sp.sets, ex))}</div></div>
+      <svg class="tr-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(nm(ex.name))} ${metrics.find(m => m[0] === metric)[1]}趨勢">
+        ${ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" class="tr-grid"/><text x="${L - 6}" y="${(Y(v) + 4).toFixed(1)}" class="tr-ytx">${fmtW(v)}</text>`).join('')}
+        ${xIdx.map(i => `<text x="${X(P[i]).toFixed(1)}" y="${H - 6}" class="tr-xtx" text-anchor="${i === 0 ? 'start' : i === P.length - 1 ? 'end' : 'middle'}">${xl(P[i].start)}</text>`).join('')}
+        <line x1="${X(sp).toFixed(1)}" x2="${X(sp).toFixed(1)}" y1="${T}" y2="${H - B}" class="tr-cross"/>
+        <path d="${path}" class="tr-line"/>
+        ${P.length <= 40 ? P.map(p => `<circle cx="${X(p).toFixed(1)}" cy="${Y(p[metric]).toFixed(1)}" r="2.5" class="tr-dot"/>`).join('') : ''}
+        <circle cx="${X(sp).toFixed(1)}" cy="${Y(sp[metric]).toFixed(1)}" r="5" class="tr-sel"/>
+      </svg>
+      <p class="muted small">這段期間 ${P.length} 場：${fmtV(first)} → ${fmtV(last)}${dlt ? `（${dlt > 0 ? '+' : ''}${fmtW(dlt)}${unit ? ` ${unit}` : ''}）` : '（沒變）'}。${metric === 'e1rm' ? '估計 1RM 用 Epley 公式從每組重量×次數推算，只適合看趨勢。' : ''}</p>
+      <h3>最近的場次</h3>
+      <ul class="plan">${P.slice(-10).reverse().map(p => { const r = p.routineId && routineById(p.routineId); return `<li><div class="pname"><span>${md(p.start)}${r ? ` · ${esc(r.base)}` : ''}</span><b>${fmtV(p[metric])}</b></div><div class="ptarget">${esc(fmtSets(p.sets, ex))}</div></li>`; }).join('')}</ul>`;
+    const svg = wrap.querySelector('.tr-svg');
+    const pick = ev => {
+      const rc = svg.getBoundingClientRect();
+      const x = ((ev.clientX - rc.left) / rc.width) * W;
+      let best = 0;
+      P.forEach((p, i) => { if (Math.abs(X(p) - x) < Math.abs(X(P[best]) - x)) best = i; });
+      if (best !== sel) { sel = best; draw(); }
+    };
+    svg.addEventListener('pointerdown', pick);
+    svg.addEventListener('pointermove', ev => { if (ev.buttons || ev.pointerType === 'mouse') pick(ev); });
+  }
+  draw();
 }
 
 // ---------------- 設定 ----------------
@@ -1657,6 +1756,8 @@ document.addEventListener('click', async ev => {
 
   if (act === 'preview') openPreview(b.dataset.rid);
   else if (act === 'sgapply' || act === 'sgskip') { await actSuggestion(b.dataset.rid, b.dataset.ex, act); render(); }
+  else if (act === 'trend') openTrend(b.dataset.key);
+  else if (act === 'trold') { S.statOld = !S.statOld; renderStats(); }
   else if (act === 'ptoggle') { const id = b.dataset.pid; S.statOpen.has(id) ? S.statOpen.delete(id) : S.statOpen.add(id); renderStats(); }
   else if (act === 'pround') { S.statRound = Math.max(0, S.statRound + Number(b.dataset.d)); renderStats(); }
   else if (act === 'redit') openRoutineEditor(b.dataset.rid);
@@ -1778,6 +1879,12 @@ window.addEventListener('hashchange', render);
 
 async function load() {
   S.program = (await store.kvGet('program')) || defaultProgram();
+  // 一次性：胸 A 提膝上限 15 → 10（2026-12-22 使用者定；手機上已存的課表也要跟著改，使用者自己改過的不動）
+  if (!S.program.mig?.kneeRaise10) {
+    for (const it of S.program.routines.find(r => r.id === 'chestA')?.items || []) if (it.ex === 'kneeRaise' && it.repMax === 15) it.repMax = 10;
+    (S.program.mig ||= {}).kneeRaise10 = true;
+    await store.kvSet('program', S.program);
+  }
   S.settings = (await store.kvGet('settings')) || { bodyweightKg: null };
   S.sessions = await store.allSessions();
   sortSessions();

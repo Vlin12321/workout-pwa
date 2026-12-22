@@ -60,7 +60,7 @@ export const ROUTINES = [
     { ex: 'chestPress',   sets: 4, repMax: 10 },
     { ex: 'lateralRaise', sets: 4, repMax: 12 },
     { ex: 'tricepsExt',   sets: 4, repMax: 12 },
-    { ex: 'kneeRaise',    sets: 4, repMax: 15 },   // 自重動作上限暫定 4×15（使用者尚未確認）
+    { ex: 'kneeRaise',    sets: 4, repMax: 10 },   // 自重動作上限 4×10（2026-12-22 使用者定：本來就做 10 下）
   ]},
   { id: 'backA', base: '背 A', mainCount: 1, aliases: ['背A', '137.5 硬舉 A 5x5', '137.5 硬舉 A'], items: [
     { ex: 'pullUp',       sets: 4, repMax: 10, warmup: 'full' },
