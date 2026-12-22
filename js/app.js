@@ -1420,17 +1420,18 @@ function openDetail(id) {
   if (!s) return;
   const r = s.routineId && routineById(s.routineId);
   openSheet(`
-    <div class="sh-head"><button class="xbtn" data-s="close" aria-label="關閉">✕</button><b>${esc(r ? r.base : (s.origTitle || s.title))}</b><button class="link danger-text" data-s="del">刪除</button></div>
+    <div class="sh-head"><button class="xbtn" data-s="close" aria-label="關閉">✕</button><b>${esc(r ? r.base : (s.origTitle || s.title))}</b><span class="hd-acts"><button class="link" data-s="edit">編輯</button><button class="link danger-text" data-s="del">刪除</button></span></div>
     <div class="sh-body">
       <div class="muted">${fmtLong(s.start)}</div>
       ${statsRow(s, getPrIdx().get(s.id)?.count || 0)}
       ${detailBody(s)}
       ${s.warnings?.length ? `<div class="muted small">匯入時的提醒：${esc(s.warnings.join('；'))}</div>` : ''}
-      <div class="muted small">${s.source === 'import' ? '文字匯入' : s.source === 'csv' ? 'CSV 匯入' : '這個 App 記的'}${s.routineId ? '' : ' · 不在現在的課表'}</div>
+      <div class="muted small">${s.source === 'import' ? '文字匯入' : s.source === 'csv' ? 'CSV 匯入' : '這個 App 記的'}${s.edited ? ' · 改過' : ''}${s.routineId ? '' : ' · 不在現在的課表'}</div>
     </div>`, {
     full: true,
     onAct: async (a, b, close) => {
       if (a === 'close') close();
+      else if (a === 'edit') openSessionEditor(id, () => { close(); render(); openDetail(id); });
       else if (a === 'del') {
         if (!(await ask('刪除這場紀錄？刪了就沒了（除非有備份）。', '刪除', true))) return;
         await store.deleteSession(id);
@@ -1440,6 +1441,149 @@ function openDetail(id) {
         renderHistory();
       }
     },
+  });
+}
+
+/**
+ * 編輯一場紀錄（歷程詳細頁的「編輯」）：日期時間、時長、每組重量／次數／類型，加刪組、加刪動作。
+ * 存檔時跟練完一樣拆：熱身、遞減放 extra，正式組（含力竭）放 sets；容量重算，PR 標記與下一場目標都是即時算的，會自動跟著變。
+ * 改過的場次標 edited：之後再匯入 Strong CSV 時不會被換回原檔的數字（見 previewImport）。
+ */
+function openSessionEditor(id, after) {
+  const s = S.sessions.find(x => x.id === id);
+  if (!s) return;
+  const w = {
+    start: s.start,
+    dur: s.stats?.durationMin ?? durationMin(s.start, s.end) ?? '',
+    exercises: s.exercises.map(e => ({
+      orig: e, exId: e.exId, name: e.name, unit: e.unit,
+      // 顯示順序：熱身 → 正式組 → 遞減（存檔時本來就分開放，原本穿插的位置已經不知道）
+      rows: [...(e.extra || []).filter(x => x.t === 'w'), ...e.sets, ...(e.extra || []).filter(x => x.t !== 'w')].map(x => ({ ...x })),
+    })),
+  };
+  const exBlock = (e, ei) => {
+    const ex = exOf(e);
+    let n = 0;
+    return `
+      <div class="he-ex" data-ei="${ei}">
+        <div class="ex-head">
+          <h3 class="exname">${nmH(ex.name)}</h3>
+          <button class="pill danger" data-s="delex" aria-label="移除動作">✕</button>
+        </div>
+        <div class="sets">
+          <div class="set head he"><span>訓練組</span><span>${ex.kind === 'bodyweight' ? '' : esc(kindLabel(ex))}</span><span>次</span></div>
+          ${e.rows.map((st, si) => {
+            const label = st.t === 'w' ? 'W' : st.t === 'd' ? 'D' : st.t === 'f' ? (n++, 'F') : String(++n);
+            return `
+            <div class="set he ${st.t ? `t-${st.t}` : ''}" data-si="${si}">
+              <button class="idx" data-s="setmenu" aria-label="第 ${si + 1} 組：類型或刪除">${label}</button>
+              ${ex.kind === 'bodyweight' ? '<span class="bw">自重</span>' : `<input class="w" inputmode="decimal" value="${fmtW(st.w)}" aria-label="重量">`}
+              <input class="r" inputmode="numeric" value="${st.r ?? ''}" aria-label="次數">
+            </div>`;
+          }).join('')}
+        </div>
+        <button class="btn addset" data-s="addset">＋ 新增組</button>
+      </div>`;
+  };
+  const body = () => `
+    <div class="he-top">
+      <label class="field col">日期時間<input type="datetime-local" class="he-start" value="${esc(w.start)}"></label>
+      <label class="field col">時長（分）<input class="he-dur" inputmode="numeric" value="${w.dur ?? ''}" placeholder="—"></label>
+    </div>
+    ${w.exercises.map(exBlock).join('') || '<p class="muted small">沒有動作了，按下面「新增動作」。</p>'}
+    <div class="row"><button class="btn tint wide" data-s="addex">＋ 新增動作</button></div>
+    <p class="muted small">點組號可以改成熱身／遞減／力竭，或刪掉那組。次數空白或 0 的組存檔時會拿掉。</p>`;
+  let sheet = null;
+  const redraw = () => { const sc = sheet.el.querySelector('.sheet'); const y = sc.scrollTop; sheet.el.querySelector('.sh-body').innerHTML = body(); sc.scrollTop = y; };
+  const setMenu = (e, si) => {
+    const st = e.rows[si];
+    const opt = (t, letter, label, note) => `<button data-s="type" data-t="${t}" class="${st.t === t || (!st.t && !t) ? 'on' : ''}"><b class="tl t-${t || 'n'}">${letter}</b>${label}<small>${note}</small></button>`;
+    openSheet(`
+      <div class="sh-head"><span></span><b>${esc(nm(e.name))}</b><span></span></div>
+      <div class="menu settype">
+        ${opt('w', 'W', '熱身組', '不算進加重與容量')}
+        ${opt('d', 'D', '遞減組', '不算進加重與容量')}
+        ${opt('f', 'F', '力竭組', '照一般組算')}
+        ${opt('', '#', '一般組', '')}
+        <button data-s="del" class="danger-text">刪除這組</button>
+        <button data-s="close" class="muted">取消</button>
+      </div>`, {
+      onAct: (a, b, close) => {
+        close();
+        if (a === 'type') { if (b.dataset.t) st.t = b.dataset.t; else delete st.t; }
+        else if (a === 'del') e.rows.splice(si, 1);
+        else return;
+        redraw();
+      },
+    });
+  };
+  const save = async () => {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(w.start || '')) { toast('日期時間沒填好'); return; }
+    if (w.start !== s.start && S.sessions.some(x => x !== s && x.start === w.start)) { toast('那個時間已經有另一場紀錄'); return; }
+    let dropped = 0;
+    const exercises = w.exercises.map(e => {
+      const rows = e.rows.filter(x => Math.round(Number(x.r)) > 0)
+        .map(x => ({ w: Number(x.w) || 0, r: Math.round(Number(x.r)), ...(x.t ? { t: x.t } : {}) }));
+      const extra = rows.filter(x => x.t === 'w' || x.t === 'd');
+      const { sets: _s, extra: _x, ...rest } = e.orig || {};
+      return { ...rest, exId: e.exId, name: e.name, unit: e.unit, sets: rows.filter(x => x.t !== 'w' && x.t !== 'd'), ...(extra.length ? { extra } : {}) };
+    }).filter(e => e.sets.length || (dropped++, false));   // 只剩熱身組的動作不存（跟練完存檔一樣）
+    if (!exercises.length) { toast('至少要留一組正式組；整場不要的話按詳細頁的「刪除」'); return; }
+    if (dropped && !(await ask(`有 ${dropped} 個動作沒有正式組（次數都空白或只剩熱身），存檔時會拿掉。確定？`, '存'))) return;
+    const dur = Math.round(Number(w.dur));
+    s.start = w.start;
+    if (dur > 0) s.end = localIso(new Date(new Date(w.start).getTime() + dur * 60000));
+    else delete s.end;
+    s.exercises = exercises;
+    const v = volume(s, S.program.exercises, S.settings.bodyweightKg);
+    s.stats = { ...(s.stats || {}), durationMin: dur > 0 ? dur : null, volumeKg: v.kg, volumePartial: v.partial };
+    s.edited = localIso();
+    await store.putSessions([s]);
+    sortSessions();
+    S.prIdx = null;
+    await store.kvSet('snapshot', await store.exportAll());
+    sheet.close();
+    toast('已存');
+    after?.();
+  };
+  sheet = openSheet(`
+    <div class="sh-head"><button class="link" data-s="cancel">取消</button><b>編輯紀錄</b><button class="link" data-s="save">儲存</button></div>
+    <div class="sh-body">${body()}</div>`, {
+    full: true,
+    onAct: async (a, b, close) => {
+      if (a === 'dismiss') return;
+      const blk = b?.closest('.he-ex');
+      const e = blk ? w.exercises[Number(blk.dataset.ei)] : null;
+      if (a === 'cancel') close();
+      else if (a === 'save') await save();
+      else if (a === 'setmenu') setMenu(e, Number(b.closest('.set').dataset.si));
+      else if (a === 'addset') {
+        const last = e.rows.filter(x => x.t !== 'w' && x.t !== 'd').pop() || e.rows[e.rows.length - 1];
+        e.rows.push({ w: last?.w ?? '', r: last?.r ?? '' });
+        redraw();
+      } else if (a === 'delex') {
+        if (!(await ask(`從這場拿掉「${nm(e.name)}」？按「儲存」才會真的改。`, '拿掉', true))) return;
+        w.exercises.splice(w.exercises.indexOf(e), 1);
+        redraw();
+      } else if (a === 'addex') {
+        const exId = await pickExercise('新增動作');
+        if (!exId) return;
+        const ex = S.program.exercises[exId];
+        w.exercises.push({ orig: null, exId, name: ex.name, unit: ex.unit, rows: [{ w: '', r: '' }] });
+        redraw();
+      }
+    },
+  });
+  // 輸入直接改工作副本，不重畫（避免失焦）
+  sheet.el.addEventListener('input', ev => {
+    const t = ev.target;
+    if (t.matches('.he-start')) { w.start = t.value; return; }
+    if (t.matches('.he-dur')) { w.dur = t.value; return; }
+    const row = t.closest('.set.he');
+    if (!row) return;
+    const st = w.exercises[Number(t.closest('.he-ex').dataset.ei)].rows[Number(row.dataset.si)];
+    if (t.classList.contains('w')) st.w = t.value;
+    else if (t.classList.contains('r')) st.r = t.value;
   });
 }
 
@@ -1684,7 +1828,7 @@ function previewImport(text, source) {
     const old = byStart.get(s.start);
     let dup = seen.has(s.start), replace = null;
     if (!dup && old) {
-      if (source === 'csv' && old.source === 'import') replace = old.id;
+      if (source === 'csv' && old.source === 'import' && !old.edited) replace = old.id;   // 手動改過的不換回原檔
       else dup = true;
     }
     seen.add(s.start);
@@ -1853,7 +1997,7 @@ document.addEventListener('change', async ev => {
 document.addEventListener('input', ev => {
   const t = ev.target;
   const row = t.closest('.set');
-  if (!row || !S.draft) return;
+  if (!row || !S.draft || !t.closest('.ex')) return;   // 彈出框（課表編輯、編輯紀錄）裡的輸入框各自處理
   const e = S.draft.exercises[Number(t.closest('.ex').dataset.ei)];
   const si = Number(row.dataset.si);
   if (t.classList.contains('w')) {

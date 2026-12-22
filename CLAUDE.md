@@ -27,7 +27,7 @@ js/
   program.js          預設課表（六個、輪替順序）與動作設定（單位、最小級距、自重/負重、休息秒數、匯入別名）
                       只是第一次開 App 的預設值；使用者改過的存在 IndexedDB，不回寫這個檔
   store.js            IndexedDB：kv（program、settings、draft、snapshot）＋ sessions
-  app.js              畫面（版面照 Strong）：開始鍛鍊（課表清單＋預覽＋課表編輯 openRoutineEditor）/ 訓練中（拖曳排序 startDrag）/ 完成摘要 / 歷程（卡片＋詳細頁）/ 統計（renderStats：部位組數）/ 設定（匯入、文字大小、語系、備份；動作的單位／級距改在訓練中表頭的單位選單 openKindSheet）
+  app.js              畫面（版面照 Strong）：開始鍛鍊（課表清單＋預覽＋課表編輯 openRoutineEditor）/ 訓練中（拖曳排序 startDrag）/ 完成摘要 / 歷程（卡片＋詳細頁＋編輯紀錄 openSessionEditor）/ 統計（renderStats：部位組數）/ 設定（匯入、文字大小、語系、備份；動作的單位／級距改在訓練中表頭的單位選單 openKindSheet）
                       動作選單 pickExercise()：可搜尋；Strong 舊紀錄裡沒對到的動作「建立」後會把同名舊紀錄連上（補 exId、重算容量）
   engine/             純函式零 DOM，全部有測試
     progression.js    第一層規則（雙重漸進、停滯標記、級距未知時 needsStep）
@@ -58,7 +58,7 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 
 - **全部歷史用 CSV**：`tests/fixtures/strong_workouts-2026-12-21.csv`（2024-03-21～2026-12-21，582 場）是使用者實際匯出的檔案，中文介面。CSV 沒有單位欄，重量是動作在 Strong 裡的單位 → 單位靠 `program.js`；對不上的舊動作單位未知（容量不算、標＊）。
 - 分享文字只有一份真正的原文（12-20 背 A），其他 16 場是簡寫；分享原文的其他變體（熱身組、自重、英文介面）是推測的格式，**拿到新的原文就補進 fixtures**。
-- 匯入去重以開始時間（到分鐘）判斷；之前貼文字匯入的場次遇到 CSV 會被換成 CSV 版。
+- 匯入去重以開始時間（到分鐘）判斷；之前貼文字匯入的場次遇到 CSV 會被換成 CSV 版（手動編輯過的 `edited` 場次除外）。改過開始時間的場次再匯入同一份 CSV 會變成兩場（對不上時間）。
 - fixtures 照使用者貼的原樣保留，包含 `../fitness/訓練紀錄.md` 標「待確認」的那兩筆疑似轉貼錯誤。
 - 資料目前只存在手機（IndexedDB）。第二階段接 Firestore（匿名登入），資料結構已按「一位使用者一份」設計。
 
@@ -72,7 +72,7 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 GitHub repo `Vlin12321/workout-pwa`（公開，Pages 免費版需要），Pages 從 main 根目錄出。
 `tests/` 不進 repo（見上）。repo 裡不放任何訓練資料，資料只在手機。
 
-## 目前狀態與待辦（2026-12-22，v0.2.10）
+## 目前狀態與待辦（2026-12-22，v0.2.11）
 
 企劃已同步到 v0.2.7（開頭「目前進度」一節＋「已確認的決定」表）。
 
