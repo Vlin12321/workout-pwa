@@ -26,7 +26,9 @@ js/
   names.js            動作中文名（動作＋器材對照表組出來）；設定頁切換 中文／English／雙語，app.js 的 nm()（一行）／nmH()（雙語兩行）
   program.js          預設課表（六個、輪替順序）與動作設定（單位、最小級距、自重/負重、休息秒數、匯入別名）
                       只是第一次開 App 的預設值；使用者改過的存在 IndexedDB，不回寫這個檔
-  store.js            IndexedDB：kv（program、settings、draft、snapshot）＋ sessions
+  store.js            IndexedDB：kv（program、settings、draft、snapshot、syncQueue、syncMeta）＋ sessions；寫入時通知 sync.js（onChange）
+  sync.js             雲端同步：匿名登入＋上傳佇列（結構與佇列格式寫在檔頭）；Firebase SDK 從 gstatic CDN 動態載入（13.5.1）
+  firebase-config.js  Firebase 網頁設定（可公開）
   app.js              畫面（版面照 Strong）：開始鍛鍊（課表清單＋預覽＋課表編輯 openRoutineEditor）/ 訓練中（拖曳排序 startDrag）/ 完成摘要 / 歷程（卡片＋詳細頁＋編輯紀錄 openSessionEditor）/ 統計（renderStats：部位組數）/ 設定（匯入、文字大小、語系、備份；動作的單位／級距改在訓練中表頭的單位選單 openKindSheet）
                       動作選單 pickExercise()：可搜尋；Strong 舊紀錄裡沒對到的動作「建立」後會把同名舊紀錄連上（補 exId、重算容量）
   engine/             純函式零 DOM，全部有測試
@@ -37,6 +39,8 @@ js/
     review.js         每場檢討：compareSets（跟上一場比）、suggest／applySuggestion（建議卡）；課表動作上的 origSets／reducedAt／pin 欄位說明在檔頭
     trend.js          動作趨勢：exerciseIndex、trendOf（每場最重組／估計 1RM／最多次數）、niceTicks；畫圖在 app.js openTrend（手刻 SVG、單一 y 軸）
     parts.js          部位組數（動作名稱→部位的規則表、一輪＝每課表各取第 k 場）；tests/parts.test.js 用使用者 10-19 手算表驗證
+firestore.rules       Firestore 安全規則（改完跑 python tools/deploy_rules.py）
+secrets/              服務帳戶金鑰（gitignore；電腦端排程讀寫 Firestore 用，絕不能進 repo 或貼進對話）
 tests/                整個目錄只在本機（gitignore）：fixtures 是真實訓練資料，期望值也是實際重量次數
   fixtures/
 ```
@@ -60,7 +64,9 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 - 分享文字只有一份真正的原文（12-20 背 A），其他 16 場是簡寫；分享原文的其他變體（熱身組、自重、英文介面）是推測的格式，**拿到新的原文就補進 fixtures**。
 - 匯入去重以開始時間（到分鐘）判斷；之前貼文字匯入的場次遇到 CSV 會被換成 CSV 版（手動編輯過的 `edited` 場次除外）。改過開始時間的場次再匯入同一份 CSV 會變成兩場（對不上時間）。
 - fixtures 照使用者貼的原樣保留，包含 `../fitness/訓練紀錄.md` 標「待確認」的那兩筆疑似轉貼錯誤。
-- 資料目前只存在手機（IndexedDB）。第二階段接 Firestore（匿名登入），資料結構已按「一位使用者一份」設計。
+- 手機 IndexedDB 是主體；v0.3.0 起自動上傳到 Firestore `users/{uid}/`（program、settings 在 user 文件，sessions 子集合；reviews 子集合留給 v0.3.1）。只上傳不下載（單一裝置）。
+- 匿名帳號綁 iPhone 上的 App：刪 App／清 Safari 資料＝新 uid，舊雲端資料接不回（使用者已被告知，備份仍要匯出）。電腦端讀資料時 users 底下若有多個 uid，取 updatedAt 最新的。
+- 瀏覽器測試會在真專案建匿名帳號：測完用 firebase_admin 刪掉（`db.recursive_delete(users/{uid})`＋`auth.delete_user`），本機還要刪 `firebaseLocalStorageDb` 等 IndexedDB。Python 已裝 firebase-admin。
 
 ## 樣式
 
@@ -72,14 +78,14 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 GitHub repo `Vlin12321/workout-pwa`（公開，Pages 免費版需要），Pages 從 main 根目錄出。
 `tests/` 不進 repo（見上）。repo 裡不放任何訓練資料，資料只在手機。
 
-## 目前狀態與待辦（2026-12-22，v0.2.11）
+## 目前狀態與待辦（2026-12-22，v0.3.0）
 
 企劃已同步到 v0.2.7（開頭「目前進度」一節＋「已確認的決定」表）。
 
 - **MVP 功能都上線了**，等使用者用 iPhone 實練一輪（六場）不開 Strong＝驗收。他回報手感問題就照單修，一次一版。
 - 匯入熱身標記：**不做**（2026-12-22 使用者說匯入的紀錄都不含熱身組）。
 - 第二階段（2026-12-22 重新定案，未動工）：
-  - 順序：~~部位組數表~~（v0.2.8）→ ~~每場比對與建議卡~~（v0.2.9）→ ~~趨勢圖~~（v0.2.10）→ Firestore＋排程檢討（下一步；要使用者先開 Firebase 專案，動工前先列步驟給他確認）。
+  - 順序：~~部位組數表~~（v0.2.8）→ ~~每場比對與建議卡~~（v0.2.9）→ ~~趨勢圖~~（v0.2.10）→ ~~Firestore 同步~~（v0.3.0，Firebase 專案 `workout-pwa-45b12`、asia-east1、匿名登入不開自動清理）→ 排程 AI 檢討（v0.3.1 下一步：電腦端排程預設每週日 21:00 讀 Firestore，部位組數不足的加組建議＋停滯整理，寫回 `reviews` 子集合、App 統計頁顯示套用／略過、同時推 TG）。
   - 檢討改成**每場跟同課表上一次比**（完成摘要頁標進步／持平／退步＋建議卡「套用／略過」），不等六個課表一輪。
   - **不做組間休息秒數**：休息一律假設足夠，建議裡不出「休息太短」。
   - **停滯不換變化式**：建議卡只有「減 1 組」；`../fitness/增重計畫.md` 規則 4 與企劃要同步改。

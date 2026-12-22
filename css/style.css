@@ -357,3 +357,8 @@ small.en { display: block; font-size: 0.7812rem; font-weight: 400; color: var(--
 .set.he { grid-template-columns: 2.75rem minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; }
 .set.head.he span { text-align: center; }
 .he-ex { padding: 0.75rem 0 0.25rem; border-top: 1px solid var(--line2); }
+
+/* 雲端同步狀態（設定頁） */
+.sync-line { font-weight: 700; margin: 0.25rem 0 0.5rem; }
+.sync-line.ok { color: var(--up); }
+.sync-line.error { color: var(--danger); }

@@ -1,0 +1,13 @@
+rules_version = '2';
+// workout-pwa：每個匿名帳號只讀寫得到自己的 users/{uid} 和底下的子集合。
+// 部署：python tools/deploy_rules.py（用 secrets/ 的服務帳戶金鑰）。電腦上的排程用金鑰讀寫，不受這份規則限制。
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+      match /{document=**} {
+        allow read, write: if request.auth != null && request.auth.uid == uid;
+      }
+    }
+  }
+}

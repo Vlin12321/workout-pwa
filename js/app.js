@@ -10,6 +10,7 @@ import { volume, prs, durationMin, warmupSets, nextRoutineId, lastDateOf, prInde
 import { PART_LIST, partSets, roundSessions, roundCount, partStatus } from './engine/parts.js';
 import { compareSets, suggest, applySuggestion, pinActive, stallAfterReduce } from './engine/review.js';
 import { exerciseIndex, trendOf, lastMonths, niceTicks } from './engine/trend.js';
+import { initSync, syncNow, syncState, onSyncChange } from './sync.js';
 
 // ---------------- 狀態 ----------------
 
@@ -1763,9 +1764,11 @@ function renderSettings() {
       </div>
     </div>
 
+    <div class="card" id="syncbox">${syncBox()}</div>
+
     <div class="card">
       <h3>備份</h3>
-      <p class="muted small">資料目前只存在這支手機。每次按「完成」會自動留一份本機快照；不定期匯出一份到檔案 App 或雲端硬碟比較保險。</p>
+      <p class="muted small">每次按「完成」會自動留一份本機快照；雲端同步之外，不定期匯出一份到檔案 App 或雲端硬碟比較保險。</p>
       <div class="row">
         <button class="btn" data-act="export">匯出備份（JSON）</button>
         <label class="btn">從備份還原<input type="file" id="restore" accept="application/json,.json" hidden></label>
@@ -1875,6 +1878,27 @@ async function exportBackup() {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+// ---------------- 雲端同步（設定頁） ----------------
+
+function syncBox() {
+  const st = syncState();
+  const when = st.last ? `${fmtDate(localIso(new Date(st.last)))}` : '';
+  const line = {
+    idle: '準備中…',
+    syncing: '上傳中…',
+    ok: st.pending ? `待上傳 ${st.pending} 筆` : `已同步${when ? ` · ${when}` : ''}`,
+    offline: `沒有網路，${st.pending ? `${st.pending} 筆` : '變動'}等連上會自動傳`,
+    error: `上傳失敗（${esc(st.error || '')}），一分鐘後自動再試`,
+  }[st.status] || st.status;
+  return `
+    <h3>雲端同步</h3>
+    <div class="sync-line ${st.status}">${line}</div>
+    <p class="muted small">訓練、課表與設定會自動備份到雲端（Firestore），之後的 AI 檢討會讀這份資料。這支手機上的資料還是主體，沒網路照常記。</p>
+    <p class="muted small">帳號是這個 App 自動建立的匿名帳號${st.uid ? `（代碼 ${esc(st.uid.slice(0, 8))}）` : ''}：刪掉主畫面的 App 或清掉 Safari 資料會換成新帳號，舊的雲端資料就接不回來，所以下面的匯出備份還是要留。</p>
+    <div class="row"><button class="btn" data-act="syncnow" ${st.status === 'syncing' ? 'disabled' : ''}>立即同步</button></div>`;
+}
+onSyncChange(() => { const box = document.getElementById('syncbox'); if (box) box.innerHTML = syncBox(); });
+
 // ---------------- 路由與事件 ----------------
 
 function render() {
@@ -1968,6 +1992,7 @@ document.addEventListener('click', async ev => {
   else if (act === 'morehist') { S.histLimit = (S.histLimit || HIST_PAGE) + HIST_PAGE; const y = window.scrollY; renderHistory(); window.scrollTo(0, y); }
   else if (act === 'doimport') await doImport();
   else if (act === 'export') await exportBackup();
+  else if (act === 'syncnow') await syncNow(true);
 });
 
 
@@ -2043,6 +2068,7 @@ async function main() {
   if (location.hash === '#/workout' && !S.draft) location.hash = '#/';
   render();
   setInterval(tick, 250);
+  initSync().catch(e => console.warn('sync', e));   // 不擋畫面；失敗會排下次再試
   S.persist = await store.persist();
   // 本機開發不註冊：先回快取的策略會讓改完的檔案要重新整理兩次才看得到
   if ('serviceWorker' in navigator && location.protocol === 'https:') {

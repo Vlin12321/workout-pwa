@@ -2,3 +2,6 @@
 # tests/ 整個不進：除了 fixtures，測試的期望值本身（33 列試算表）也是實際重量次數。
 tests/
 __pycache__/
+
+# Firebase 服務帳戶金鑰（本機排程用，絕不能進 repo）
+secrets/
