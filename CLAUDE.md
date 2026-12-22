@@ -27,7 +27,7 @@ js/
   program.js          預設課表（六個、輪替順序）與動作設定（單位、最小級距、自重/負重、休息秒數、匯入別名）
                       只是第一次開 App 的預設值；使用者改過的存在 IndexedDB，不回寫這個檔
   store.js            IndexedDB：kv（program、settings、draft、snapshot）＋ sessions
-  app.js              畫面（版面照 Strong）：開始鍛鍊（課表清單＋預覽＋課表編輯 openRoutineEditor）/ 訓練中（拖曳排序 startDrag）/ 完成摘要 / 歷程（卡片＋詳細頁）/ 設定（匯入、動作單位級距休息、語系、備份）
+  app.js              畫面（版面照 Strong）：開始鍛鍊（課表清單＋預覽＋課表編輯 openRoutineEditor）/ 訓練中（拖曳排序 startDrag）/ 完成摘要 / 歷程（卡片＋詳細頁）/ 設定（匯入、文字大小、語系、備份；動作的單位／級距改在訓練中表頭的單位選單 openKindSheet）
                       動作選單 pickExercise()：可搜尋；Strong 舊紀錄裡沒對到的動作「建立」後會把同名舊紀錄連上（補 exId、重算容量）
   engine/             純函式零 DOM，全部有測試
     progression.js    第一層規則（雙重漸進、停滯標記、級距未知時 needsStep）
@@ -68,6 +68,13 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 GitHub repo `Vlin12321/workout-pwa`（公開，Pages 免費版需要），Pages 從 main 根目錄出。
 `tests/` 不進 repo（見上）。repo 裡不放任何訓練資料，資料只在手機。
 
-## 待辦
+## 目前狀態與待辦（2026-12-22 交接，v0.2.7）
 
-見 `CHANGELOG.md` 最上面一版的「待確認」與企劃「功能範圍」第 2、3 階段。
+企劃已同步到 v0.2.7（開頭「目前進度」一節＋「已確認的決定」表）。
+
+- **MVP 功能都上線了**，等使用者用 iPhone 實練一輪（六場）不開 Strong＝驗收。他回報手感問題就照單修，一次一版。
+- MVP 唯一沒做的：匯入 Strong 時把「第一組低於該場最重組 90%」標成「可能是熱身」並列清單確認（企劃「熱身組」一節）。影響只有容量偏高，加重判斷不受影響；要做先問他。
+- 第二階段全未做：Firestore 同步（匿名登入）、每輪檢討（排程讀 Firestore→寫待確認變更→推 TG）、部位組數表、重量趨勢圖、記錄實際組間休息秒數。順序跟他確認再動工。
+- 休息倒數通知：iOS PWA 做不到本機通知，要原生 App（Capacitor Local Notifications）；他說先不做。
+- 使用者的溝通方式：一次丟編號清單（常附 Strong 截圖），直接照做；真的有歧義才問。介面大致照 Strong，但他要求的差異化（單欄課表清單、中英切換、文字大小）要保留，不要做運動／商店頁，不要用 Strong 的動作圖（用字母方塊）。
+- 每次瀏覽器測試完要刪掉測試用 IndexedDB（`workout-pwa`）並 preview_stop。
