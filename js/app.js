@@ -79,14 +79,29 @@ function openSheet(html, { full = false, onAct } = {}) {
   const bg = document.createElement('div');
   bg.className = 'sheet-bg' + (full ? ' full' : '');
   bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
-  const close = () => bg.remove();
+  const close = () => { if (!bg.isConnected) return; bg.remove(); lockScroll(false); };
   bg.addEventListener('click', ev => {
     if (ev.target === bg) { close(); onAct?.('dismiss', null, close); return; }
     const b = ev.target.closest('[data-s]');
     if (b) onAct?.(b.dataset.s, b, close);
   });
   document.body.appendChild(bg);
+  lockScroll(true);
   return { el: bg, close };
+}
+
+// 彈出框開著時鎖住背景：iOS 上 overflow:hidden 擋不住，要把 body 固定住、關掉時捲回原位
+let lockY = 0;
+function lockScroll(on) {
+  const open = document.querySelectorAll('.sheet-bg').length;
+  const b = document.body;
+  if (on && open === 1 && b.style.position !== 'fixed') {
+    lockY = window.scrollY;
+    Object.assign(b.style, { position: 'fixed', top: `-${lockY}px`, left: '0', right: '0' });
+  } else if (!on && open === 0 && b.style.position === 'fixed') {
+    Object.assign(b.style, { position: '', top: '', left: '', right: '' });
+    window.scrollTo(0, lockY);
+  }
 }
 
 // App 內的確認框。不用 window.confirm：iOS 上系統對話框可能被擋或沒跳出來，按了像沒反應。
@@ -311,6 +326,16 @@ function saveDraft() {
 const STEP_CHOICES = { kg: [1, 1.25, 2.5, 5], lb: [2.5, 5, 10] };
 const restOf = e => e.rest ?? S.program.exercises[e.exId]?.rest ?? 120;
 
+/** 每組的顯示：熱身 W、遞減 D、力竭 F，其他照順序編號（熱身、遞減不佔號）；pi＝對到「上一次」的第幾組（只對一般組與力竭組） */
+function setRows(e) {
+  let n = 0;
+  return e.sets.map((s, si) => {
+    const work = s.t !== 'w' && s.t !== 'd';
+    const pi = work ? n++ : -1;
+    return { s, si, pi, label: s.t === 'w' ? 'W' : s.t === 'd' ? 'D' : s.t === 'f' ? 'F' : String(pi + 1) };
+  });
+}
+
 function renderWorkout() {
   const d = S.draft;
   if (!d) { location.hash = '#/'; return; }
@@ -324,11 +349,10 @@ function renderWorkout() {
     </div>
     ${d.exercises.map((e, ei) => {
       const ex = S.program.exercises[e.exId] || e;
-      const cfg = e.cfg || { sets: e.sets.length, repMax: e.sets[0]?.target ?? '' };
       const flag = e.flag === 'up' ? '<span class="tag up">↑ 加重</span>'
         : e.flag === 'capped' ? '<span class="tag gold">做滿上限：可改負重或換較難的變化式</span>'
         : e.flag?.startsWith('stalled') ? `<span class="tag warn">停滯 ${e.flag.split(':')[1]} 場</span>` : '';
-      const workW = e.sets[0]?.w;
+      const workW = (e.sets.find(x => !x.t) || e.sets[0])?.w;   // 熱身建議照正式組的重量算
       const wu = warmupSets(workW === '' ? null : Number(workW), ex, e.warmup);
       const prev = e.prev || [];
       const wHead = e.kind === 'bodyweight' ? '' : `${e.kind === 'added' ? '+' : ''}${e.unit}`;
@@ -340,7 +364,7 @@ function renderWorkout() {
           <button class="pill" data-act="rest" aria-label="休息時間">⏱ ${fmtRest(restOf(e))}</button>
           <button class="pill" data-act="exmenu" aria-label="動作選單">•••</button>
         </div>
-        <div class="ex-sub">${flag} <span class="muted small">上限 ${cfg.sets}×${cfg.repMax}${e.other ? ' · 參考其他課表的紀錄' : ''}</span></div>
+        ${flag || e.other ? `<div class="ex-sub">${flag}${e.other ? ' <span class="muted small">參考其他課表的紀錄</span>' : ''}</div>` : ''}
         ${e.needsStep ? `
           <div class="stepask">
             該加重了，但還不知道這個動作一次最少能加多少 ${e.unit}（最輕的槓片、或機器插銷往下一格）。選了會記住，之後自動照這個加，只問這一次。
@@ -352,20 +376,21 @@ function renderWorkout() {
           </div>` : ''}
         ${wu.length ? `
           <div class="warm ${e.warmup}">
-            ${e.warmup === 'single' ? '選配熱身' : '熱身'}（不記錄）：${wu.map(x => `${ex.kind === 'added' ? '+' : ''}${fmtW(x.w)}×${x.r}`).join(' · ')}
+            <span>${e.warmup === 'single' ? '選配熱身' : '熱身建議'}：${wu.map(x => `${ex.kind === 'added' ? '+' : ''}${fmtW(x.w)}×${x.r}`).join(' · ')}</span>
+            ${e.sets.some(x => x.t === 'w') ? '' : '<button class="btn chip" data-act="addwarm">加入</button>'}
           </div>` : ''}
         <div class="sets">
-          <div class="set head"><span>訓練組</span><span>上一次</span><span>${wHead}</span><span>次</span><span>✓</span></div>
-          ${e.sets.map((s, si) => `
-            <div class="set ${s.done ? 'done' : ''}" data-si="${si}">
-              <button class="idx" data-act="setmenu" aria-label="第 ${si + 1} 組選單">${si + 1}</button>
-              ${prev[si] ? `<button class="prev" data-act="useprev" aria-label="帶入上一次">${esc(setLabel(prev[si], e))}</button>` : '<span class="prev">—</span>'}
+          <div class="set head"><span>訓練組</span><span>上一次</span>${e.kind === 'bodyweight' ? '<span></span>' : `<button class="unit" data-act="unit" aria-label="換單位">${wHead}</button>`}<span>次</span><span>✓</span></div>
+          ${setRows(e).map(({ s, si, label, pi }) => `
+            <div class="swipe"><div class="set ${s.done ? 'done' : ''} ${s.t ? `t-${s.t}` : ''}" data-si="${si}">
+              <button class="idx" data-act="setmenu" aria-label="第 ${si + 1} 組：類型或刪除">${label}</button>
+              ${prev[pi] ? `<button class="prev" data-act="useprev" data-pi="${pi}" aria-label="帶入上一次">${esc(setLabel(prev[pi], e))}</button>` : '<span class="prev">—</span>'}
               ${e.kind === 'bodyweight'
                 ? '<span class="bw">自重</span>'
                 : `<input class="w" inputmode="decimal" value="${fmtW(s.w)}" aria-label="重量">`}
               <input class="r" inputmode="numeric" value="${s.r ?? ''}" aria-label="次數">
               <button class="chk" data-act="check" aria-label="完成這組">✓</button>
-            </div>`).join('')}
+            </div></div>`).join('')}
         </div>
         <button class="btn addset" data-act="addset">＋ 新增組</button>
       </section>`;
@@ -550,23 +575,83 @@ function openExMenu(ei) {
   });
 }
 
-/** 點組號：刪除這組。 */
+/** 點組號：設定組別類型（照 Strong：熱身、遞減、力竭）或刪除。熱身、遞減組不算進加重判斷和容量。 */
 function openSetMenu(ei, si) {
   const e = S.draft.exercises[ei];
+  const st = e.sets[si];
+  const opt = (t, letter, label, note) => `<button data-s="type" data-t="${t}" class="${st.t === t || (!st.t && !t) ? 'on' : ''}"><b class="tl t-${t || 'n'}">${letter}</b>${label}<small>${note}</small></button>`;
   openSheet(`
-    <div class="sh-head"><span></span><b>${esc(nm(e.name))} 第 ${si + 1} 組</b><span></span></div>
-    <div class="menu">
+    <div class="sh-head"><span></span><b>${esc(nm(e.name))}</b><span></span></div>
+    <div class="menu settype">
+      ${opt('w', 'W', '熱身組', '不算進加重與容量')}
+      ${opt('d', 'D', '遞減組', '不算進加重與容量')}
+      ${opt('f', 'F', '力竭組', '照一般組算')}
+      ${opt('', '#', '一般組', '')}
       <button data-s="del" class="danger-text">刪除這組</button>
       <button data-s="close" class="muted">取消</button>
     </div>`, {
     onAct: (a, b, close) => {
       close();
-      if (a !== 'del') return;
-      e.sets.splice(si, 1);
+      if (a === 'type') { if (b.dataset.t) st.t = b.dataset.t; else delete st.t; }
+      else if (a === 'del') e.sets.splice(si, 1);
+      else return;
       saveDraft(); renderWorkout();
     },
   });
 }
+
+/** 換單位：動作層級，連同已連上的舊紀錄一起（CSV 本來就沒有單位，數字照舊、只換單位）。 */
+async function toggleUnit(ei) {
+  const e = S.draft.exercises[ei];
+  const ex = S.program.exercises[e.exId];
+  const unit = (ex?.unit || e.unit) === 'kg' ? 'lb' : 'kg';
+  const nOld = S.sessions.filter(s => s.exercises.some(x => x.exId === e.exId)).length;
+  if (nOld && !(await ask(`把 ${nm(e.name)} 改成 ${unit}？過去 ${nOld} 場的數字不變、單位一起改成 ${unit}（Strong 的 CSV 本來就沒記單位）。`, `改成 ${unit}`))) return;
+  // 級距是跟單位走的：各單位分開記，換回來時還原
+  if (ex) { ex.steps = { ...(ex.steps || {}), [ex.unit]: ex.step }; ex.unit = unit; ex.step = ex.steps[unit] ?? null; await saveProgram(); }
+  for (const o of S.draft.exercises) if (o.exId === e.exId) o.unit = unit;
+  const changed = [];
+  for (const s of S.sessions) {
+    let hit = false;
+    for (const x of s.exercises) if (x.exId === e.exId) { x.unit = unit; hit = true; }
+    if (hit) { const v = volume(s, S.program.exercises, S.settings.bodyweightKg); s.stats = { ...(s.stats || {}), volumeKg: v.kg, volumePartial: v.partial }; changed.push(s); }
+  }
+  if (changed.length) await store.putSessions(changed);
+  S.prIdx = null;
+  saveDraft(); renderWorkout();
+  toast(`${nm(e.name)} 改成 ${unit}`);
+}
+
+// 左滑刪除一組（照 Strong）：橫向滑超過一段距離就刪；直向滑照常捲動
+document.addEventListener('pointerdown', ev => {
+  if (!S.draft || location.hash !== '#/workout' || ev.button > 0 || dragging) return;
+  const row = ev.target.closest('.swipe > .set');
+  if (!row) return;
+  const x0 = ev.clientX, y0 = ev.clientY;
+  let mode = null, dx = 0;
+  const mv = e => {
+    const mx = e.clientX - x0, my = e.clientY - y0;
+    if (!mode) {
+      if (Math.abs(mx) > 10 && Math.abs(mx) > Math.abs(my) * 1.2) { mode = 'swipe'; row.classList.add('swiping'); row.parentElement.classList.add('on'); document.activeElement?.blur?.(); }
+      else if (Math.abs(my) > 10) { end(); return; }
+      else return;
+    }
+    dx = Math.min(0, mx);
+    row.style.transform = `translateX(${dx}px)`;
+    row.parentElement.classList.toggle('armed', -dx > Math.min(110, row.offsetWidth * 0.3));
+  };
+  const end = () => {
+    removeEventListener('pointermove', mv); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+    if (mode !== 'swipe') return;
+    row.classList.remove('swiping');
+    const ei = Number(row.closest('.ex').dataset.ei), si = Number(row.dataset.si);
+    if (-dx > Math.min(110, row.offsetWidth * 0.3)) {
+      row.style.transform = 'translateX(-100%)';
+      setTimeout(() => { S.draft.exercises[ei].sets.splice(si, 1); saveDraft(); renderWorkout(); }, 150);
+    } else { row.style.transform = ''; row.parentElement.classList.remove('armed'); setTimeout(() => row.parentElement?.classList.remove('on'), 160); }
+  };
+  addEventListener('pointermove', mv); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+});
 
 // ---- 拖曳排序（訓練中的動作、課表編輯的動作共用）----
 // 用 pointer 事件；拖曳中擋掉 touchmove，iOS 才不會邊拖邊捲動頁面。
@@ -577,24 +662,28 @@ document.addEventListener('touchmove', e => { if (dragging) e.preventDefault(); 
  * @param collapse 拖曳時加在 container 上的 class（訓練中把每個動作收成只剩標題，比較好拖），也代表頁面要跟著自動捲動
  * @param onDrop (from, to) 位置有變才呼叫
  */
-function startDrag(ev, item, { container, itemSel, collapse, onDrop }) {
+function startDrag(ev, item, { container, itemSel, collapse, onDrop, scroller = window }) {
   dragging = true;
+  const win = scroller === window;
+  const sy = () => (win ? window.scrollY : scroller.scrollTop);
+  const scrollByY = d => (win ? window.scrollBy(0, d) : (scroller.scrollTop += d));
   if (collapse) {
     container.classList.add(collapse);
     const r = item.getBoundingClientRect();
-    window.scrollBy(0, r.top + r.height / 2 - ev.clientY);
+    scrollByY(r.top + r.height / 2 - ev.clientY);
   }
   const items = [...container.querySelectorAll(itemSel)];
   const from = items.indexOf(item);
-  const mid = items.map(x => { const r = x.getBoundingClientRect(); return r.top + scrollY + r.height / 2; });
+  const mid = items.map(x => { const r = x.getBoundingClientRect(); return r.top + sy() + r.height / 2; });
   const shift = items.length > 1 ? Math.abs(from < items.length - 1 ? mid[from + 1] - mid[from] : mid[from] - mid[from - 1]) : 0;
-  const y0 = ev.clientY + scrollY;
-  // 收合後頁面捲不到的時候（例如在最上面），被拖的那個不在手指下：先補上這段差距，讓它貼著手指
-  const off = collapse ? ev.clientY + scrollY - mid[from] : 0;
+  const y0 = ev.clientY + sy();
+  // 收合後捲不到的時候（例如在最上面），被拖的那個不在手指下：先補上這段差距，讓它貼著手指
+  const off = collapse ? ev.clientY + sy() - mid[from] : 0;
+  const bounds = () => (win ? { top: 0, bottom: innerHeight } : scroller.getBoundingClientRect());
   let y = ev.clientY, to = from, raf = 0;
   item.classList.add('dragging');
   const update = () => {
-    const dy = y + scrollY - y0 + off;
+    const dy = y + sy() - y0 + off;
     item.style.transform = `translateY(${dy}px)`;
     const c = mid[from] + dy;
     to = from;
@@ -606,7 +695,8 @@ function startDrag(ev, item, { container, itemSel, collapse, onDrop }) {
     });
   };
   const loop = () => {
-    if (collapse) { if (y < 80) scrollBy(0, -10); else if (y > innerHeight - 120) scrollBy(0, 10); }
+    const bd = bounds();
+    if (y < bd.top + 80) scrollByY(-10); else if (y > bd.bottom - 120) scrollByY(10);
     update();
     raf = requestAnimationFrame(loop);
   };
@@ -653,37 +743,49 @@ function openRoutineEditor(rid) {
   const P = S.program;
   const orig = rid ? routineById(rid) : null;
   const w = { base: orig?.base || '', items: orig ? orig.items.map(i => ({ ...i })) : [] };
+  // 版面跟訓練中一樣：每組一列。「次」＝次數上限（做滿就加重），每組共用；重量由程式算，這裡只顯示
+  const exBlock = (it, ii) => {
+    const ex = P.exercises[it.ex] || { name: it.ex, unit: 'kg', kind: 'weighted' };
+    const p = planItem(orig?.id || null, it);
+    const prev = p.last ? p.last.sets : [];
+    const nw = ex.kind === 'bodyweight' ? '自重' : p.res.hasHistory ? `${ex.kind === 'added' ? '+' : ''}${fmtW(p.res.nextWeight ?? p.res.lastTop)}` : '—';
+    return `
+      <div class="ed-ex" data-ii="${ii}">
+        <div class="ex-head">
+          <span class="drag" aria-label="拖曳排序">≡</span>
+          <h3 class="exname">${nmH(ex.name)}</h3>
+          <button class="pill" data-s="swap">換</button>
+          <button class="pill danger" data-s="del" aria-label="移除動作">✕</button>
+        </div>
+        <div class="sets">
+          <div class="set head ed"><span>訓練組</span><span>上一次</span><span>${ex.kind === 'bodyweight' ? '' : `${ex.kind === 'added' ? '+' : ''}${ex.unit}`}</span><span>次</span></div>
+          ${Array.from({ length: it.sets }, (_, si) => `
+            <div class="set ed" data-si="${si}">
+              <button class="idx" data-s="delset" aria-label="刪除第 ${si + 1} 組">${si + 1}</button>
+              <span class="prev">${prev[si] ? esc(setLabel(prev[si], ex)) : '—'}</span>
+              <span class="autow">${esc(nw)}</span>
+              <input class="r" data-k="repMax" inputmode="numeric" value="${it.repMax}" aria-label="次數上限">
+            </div>`).join('')}
+        </div>
+        <button class="btn addset" data-s="addset">＋ 新增組</button>
+      </div>`;
+  };
   const body = () => `
     <label class="field col">名稱<input class="rname" value="${esc(w.base)}" placeholder="例如 胸 C"></label>
-    <div class="ed-list">
-      ${w.items.map((it, ii) => `
-        <div class="ed-item" data-ii="${ii}">
-          <span class="drag" aria-label="拖曳排序">≡</span>
-          <div class="ed-main">
-            <div class="ti-name">${nmH(P.exercises[it.ex]?.name || it.ex)}</div>
-            <div class="ti-row">
-              <label>組 <input data-k="sets" inputmode="numeric" value="${it.sets}"></label>
-              <label>上限 <input data-k="repMax" inputmode="numeric" value="${it.repMax}"></label>
-              <span class="ti-btns">
-                <button class="btn chip" data-s="swap">換</button>
-                <button class="btn chip danger" data-s="del" aria-label="刪除">✕</button>
-              </span>
-            </div>
-          </div>
-        </div>`).join('') || '<p class="muted small">還沒有動作，按下面「新增動作」。</p>'}
-    </div>
+    <div class="ed-list">${w.items.map(exBlock).join('') || '<p class="muted small">還沒有動作，按下面「新增動作」。</p>'}</div>
     <div class="row"><button class="btn tint wide" data-s="add">＋ 新增動作</button></div>
-    <p class="muted small">按住 ≡ 上下拖曳調順序。組數、次數上限改了，下一場的目標就照新的算。</p>
+    <p class="muted small">「次」是次數上限：每組都做滿就加重。重量程式會算，不用填。點組號刪掉那組；按住 ≡ 上下拖曳調順序。</p>
     ${orig ? '<div class="row"><button class="btn ghost danger wide" data-s="delr">刪除這個課表</button></div>' : ''}`;
   let sheet = null;
   const readInputs = () => {
     w.base = sheet.el.querySelector('.rname').value.trim();
-    sheet.el.querySelectorAll('.ed-item').forEach(row => {
-      const it = w.items[Number(row.dataset.ii)];
-      row.querySelectorAll('input[data-k]').forEach(inp => { const v = Math.round(Number(inp.value)); if (v > 0) it[inp.dataset.k] = v; });
+    sheet.el.querySelectorAll('.ed-ex').forEach(blk => {
+      const it = w.items[Number(blk.dataset.ii)];
+      const v = Math.round(Number(blk.querySelector('input[data-k="repMax"]')?.value));
+      if (v > 0) it.repMax = v;
     });
   };
-  const redraw = () => { sheet.el.querySelector('.sh-body').innerHTML = body(); };
+  const redraw = () => { const sc = sheet.el.querySelector('.sheet'); const y = sc.scrollTop; sheet.el.querySelector('.sh-body').innerHTML = body(); sc.scrollTop = y; };
   sheet = openSheet(`
     <div class="sh-head"><button class="link" data-s="cancel">取消</button><b>${orig ? '編輯課表' : '新增課表'}</b><button class="link" data-s="save">儲存</button></div>
     <div class="sh-body">${body()}</div>`, {
@@ -691,8 +793,8 @@ function openRoutineEditor(rid) {
     onAct: async (a, b, close) => {
       if (a === 'dismiss') return;
       readInputs();
-      const row = b?.closest('.ed-item');
-      const ii = row ? Number(row.dataset.ii) : null;
+      const blk = b?.closest('.ed-ex');
+      const ii = blk ? Number(blk.dataset.ii) : null;
       if (a === 'cancel') close();
       else if (a === 'add' || a === 'swap') {
         const id = await pickExercise(a === 'add' ? '新增動作' : '換成哪個動作');
@@ -701,7 +803,11 @@ function openRoutineEditor(rid) {
         else w.items[ii] = { ...w.items[ii], ex: id };
         redraw();
       } else if (a === 'del') { w.items.splice(ii, 1); redraw(); }
-      else if (a === 'delr') {
+      else if (a === 'addset') { w.items[ii].sets = Math.min(12, w.items[ii].sets + 1); redraw(); }
+      else if (a === 'delset') {
+        if (w.items[ii].sets <= 1) { toast('至少一組；不要這個動作就按 ✕'); return; }
+        w.items[ii].sets--; redraw();
+      } else if (a === 'delr') {
         if (!(await ask(`刪除課表「${orig.base}」？過去的紀錄不會刪。`, '刪除', true))) return;
         P.routines.splice(P.routines.indexOf(orig), 1);
         await saveProgram();
@@ -718,13 +824,20 @@ function openRoutineEditor(rid) {
       }
     },
   });
+  // 次數上限每組共用：改一格，同動作的其他格跟著變
+  sheet.el.addEventListener('input', ev => {
+    const t = ev.target;
+    if (!t.matches('input[data-k="repMax"]')) return;
+    t.closest('.ed-ex').querySelectorAll('input[data-k="repMax"]').forEach(x => { if (x !== t) x.value = t.value; });
+  });
   sheet.el.addEventListener('pointerdown', ev => {
-    const h = ev.target.closest('.ed-item .drag');
+    const h = ev.target.closest('.ed-ex .drag');
     if (!h) return;
     ev.preventDefault();
     readInputs();
-    startDrag(ev, h.closest('.ed-item'), {
-      container: sheet.el.querySelector('.ed-list'), itemSel: '.ed-item',
+    startDrag(ev, h.closest('.ed-ex'), {
+      container: sheet.el.querySelector('.ed-list'), itemSel: '.ed-ex', collapse: 'reorder',
+      scroller: sheet.el.querySelector('.sheet'),
       onDrop: (f, t) => { w.items.splice(t, 0, w.items.splice(f, 1)[0]); redraw(); },
     });
   });
@@ -792,9 +905,9 @@ async function finishWorkout() {
     else if (base) {
       newR = {
         id: `r${Date.now().toString(36)}`, base, mainCount: 1,
-        items: d.exercises.filter(e => e.exId && e.sets.some(s => s.done)).map(e => {
-          const done = e.sets.filter(s => s.done);
-          return { ex: e.exId, sets: done.length, repMax: Math.max(...done.map(s => Number(s.r) || 0)) || 12 };
+        items: d.exercises.filter(e => e.exId && e.sets.some(s => s.done && s.t !== 'w' && s.t !== 'd')).map(e => {
+          const done = e.sets.filter(s => s.done && s.t !== 'w' && s.t !== 'd');
+          return { ex: e.exId, sets: Math.max(1, done.length), repMax: Math.max(...done.map(s => Number(s.r) || 0)) || 12 };
         }),
       };
       if (newR.items.length) { P.routines.push(newR); await saveProgram(); } else newR = null;
@@ -810,8 +923,14 @@ async function finishWorkout() {
     end,
     source: 'app',
     exercises: d.exercises
-      .map(e => ({ exId: e.exId, name: e.name, unit: e.unit, sets: e.sets.filter(s => s.done).map(s => ({ w: Number(s.w) || 0, r: Number(s.r) || 0 })) }))
-      .filter(e => e.sets.length),
+      .map(e => {
+        const done = e.sets.filter(s => s.done);
+        const pack = s => ({ w: Number(s.w) || 0, r: Number(s.r) || 0, ...(s.t ? { t: s.t } : {}) });
+        // 熱身、遞減組另外存在 extra：加重判斷、容量、PR 只看 sets（跟匯入 Strong CSV 略過這兩種一致）
+        const extra = done.filter(s => s.t === 'w' || s.t === 'd').map(pack);
+        return { exId: e.exId, name: e.name, unit: e.unit, sets: done.filter(s => s.t !== 'w' && s.t !== 'd').map(pack), ...(extra.length ? { extra } : {}) };
+      })
+      .filter(e => e.sets.length),   // 只有熱身組的動作不存（加重判斷需要正式組）
   };
   const before = S.sessions.filter(s => s.start < session.start);
   const v = volume(session, S.program.exercises, S.settings.bodyweightKg);
@@ -902,7 +1021,8 @@ function pickExercise(title = '選動作') {
         else if (a === 'pick') {
           const it = shown[Number(b.dataset.i)];
           close();
-          finish(it.exId || await newExerciseSheet(it.histName || it.name, { kind: kindOfCat(it.cat) }));
+          // 直接建立：單位先用 kg，訓練中點表頭的 kg／lb 就能換
+          finish(it.exId || await createExercise(it.histName || it.name, 'kg', kindOfCat(it.cat)));
         } else if (a === 'new') { close(); finish(await newExerciseSheet(q.value.trim(), {})); }
       },
     });
@@ -933,6 +1053,20 @@ function pickExercise(title = '選動作') {
     };
     q.addEventListener('input', draw);
     [fp, fc, fs].forEach(x => x.addEventListener('change', draw));
+    // 右側字母：點或按住上下滑，滑到哪個字母就跳到那一區
+    const az = $$('.azbar');
+    const jump = e => {
+      const r = az.getBoundingClientRect();
+      const btn = document.elementFromPoint(r.left + r.width / 2, e.clientY)?.closest('.azbar button');
+      if (btn && btn.dataset.l !== jump.cur) { jump.cur = btn.dataset.l; sh.el.querySelector(`[data-az="${btn.dataset.l}"]`)?.scrollIntoView({ block: 'start' }); }
+    };
+    az.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      jump.cur = null; jump(e);
+      const mv = ev2 => jump(ev2);
+      const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); };
+      addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+    });
     draw();
   });
 }
@@ -1010,6 +1144,7 @@ function detailBody(s) {
     return `
       <div class="dex">
         <div class="dex-h"><b>${nmH(ex.name)}</b><span>${show1rm ? '1RM' : ''}</span></div>
+        ${(e.extra || []).map(st => `<div class="dset extra"><span class="idx t-${st.t}">${st.t === 'w' ? 'W' : 'D'}</span><span>${esc(setLabel(st, ex))}</span><span class="d1"></span></div>`).join('')}
         ${e.sets.map((st, si) => {
           const tags = pr?.marks?.[ei]?.[si];
           return `<div class="dset"><span class="idx">${si + 1}</span><span>${esc(setLabel(st, ex))}</span><span class="d1">${show1rm ? Math.round(e1rm(Number(st.w) || 0, st.r)) : ''}</span></div>
@@ -1303,10 +1438,18 @@ document.addEventListener('click', async ev => {
   if (act === 'preview') openPreview(b.dataset.rid);
   else if (act === 'redit') openRoutineEditor(b.dataset.rid);
   else if (act === 'radd') openRoutineEditor(null);
+  else if (act === 'unit') await toggleUnit(ei);
+  else if (act === 'addwarm') {
+    const e = S.draft.exercises[ei];
+    const ex = S.program.exercises[e.exId] || e;
+    const wu = warmupSets(e.sets.find(x => !x.t)?.w === '' ? null : Number(e.sets.find(x => !x.t)?.w), ex, e.warmup);
+    e.sets.unshift(...wu.map(x => ({ w: x.w, r: typeof x.r === 'number' ? x.r : 3, target: null, done: false, t: 'w' })));
+    saveDraft(); renderWorkout();
+  }
   else if (act === 'setmenu') openSetMenu(ei, Number(b.closest('.set').dataset.si));
   else if (act === 'useprev') {
     const row = b.closest('.set'), si = Number(row.dataset.si);
-    const e = S.draft.exercises[ei], p = e.prev?.[si];
+    const e = S.draft.exercises[ei], p = e.prev?.[Number(b.dataset.pi)];
     if (!p) return;
     const st = e.sets[si];
     if (e.kind !== 'bodyweight') { st.w = p.w; const wi = row.querySelector('.w'); if (wi) wi.value = fmtW(p.w); }
