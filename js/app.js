@@ -90,18 +90,10 @@ function openSheet(html, { full = false, onAct } = {}) {
   return { el: bg, close };
 }
 
-// 彈出框開著時鎖住背景：iOS 上 overflow:hidden 擋不住，要把 body 固定住、關掉時捲回原位
-let lockY = 0;
-function lockScroll(on) {
-  const open = document.querySelectorAll('.sheet-bg').length;
-  const b = document.body;
-  if (on && open === 1 && b.style.position !== 'fixed') {
-    lockY = window.scrollY;
-    Object.assign(b.style, { position: 'fixed', top: `-${lockY}px`, left: '0', right: '0' });
-  } else if (!on && open === 0 && b.style.position === 'fixed') {
-    Object.assign(b.style, { position: '', top: '', left: '', right: '' });
-    window.scrollTo(0, lockY);
-  }
+// 彈出框開著時鎖住背景：html／body overflow:hidden（iOS 16 起有效）＋框內 overscroll-behavior:contain。
+// 不用「把 body 固定住」的做法：iOS 主畫面 App 上會讓底部多出一條沒蓋到的色塊。
+function lockScroll() {
+  document.documentElement.classList.toggle('lock', document.querySelectorAll('.sheet-bg').length > 0);
 }
 
 // App 內的確認框。不用 window.confirm：iOS 上系統對話框可能被擋或沒跳出來，按了像沒反應。
@@ -143,6 +135,11 @@ const routineLabel = r => {
   const ids = r.titleEx || r.items.slice(0, r.mainCount).map(i => i.ex);
   return `${r.base}｜${ids.map(id => { const e = S.program.exercises[id]; return e ? zhName(e.name) || e.short || e.name : id; }).join('＋')}`;
 };
+// 整體縮放（字和版面一起）
+const SCALES = [0.8, 0.85, 0.9, 1, 1.1];
+const scale = () => S.settings.scale || 0.9;
+// 版面全部用 rem 寫，改 html 的字級就整體縮放
+const applyScale = () => { document.documentElement.style.fontSize = `${16 * scale()}px`; };
 const bigTitle = t => `<div class="title-row"><h1 class="big-title">${t}</h1><span class="ver">v${VERSION}</span></div>`;
 
 // ---------------- 規則 ----------------
@@ -380,9 +377,9 @@ function renderWorkout() {
             ${e.sets.some(x => x.t === 'w') ? '' : '<button class="btn chip" data-act="addwarm">加入</button>'}
           </div>` : ''}
         <div class="sets">
-          <div class="set head"><span>訓練組</span><span>上一次</span>${e.kind === 'bodyweight' ? '<span></span>' : `<button class="unit" data-act="unit" aria-label="換單位">${wHead}</button>`}<span>次</span><span>✓</span></div>
+          <div class="set head"><span>訓練組</span><span>上一次</span><button class="unit" data-act="unit" aria-label="換單位或記錄方式">${kindLabel(e)}</button><span>次</span><span>✓</span></div>
           ${setRows(e).map(({ s, si, label, pi }) => `
-            <div class="swipe"><div class="set ${s.done ? 'done' : ''} ${s.t ? `t-${s.t}` : ''}" data-si="${si}">
+            <div class="swipe"><button class="swdel" data-act="swdel" tabindex="-1">刪除</button><div class="set ${s.done ? 'done' : ''} ${s.t ? `t-${s.t}` : ''}" data-si="${si}">
               <button class="idx" data-act="setmenu" aria-label="第 ${si + 1} 組：類型或刪除">${label}</button>
               ${prev[pi] ? `<button class="prev" data-act="useprev" data-pi="${pi}" aria-label="帶入上一次">${esc(setLabel(prev[pi], e))}</button>` : '<span class="prev">—</span>'}
               ${e.kind === 'bodyweight'
@@ -521,8 +518,8 @@ function openTimerSheet() {
     <div class="restgrid">
       ${opts.map(s => `<button class="btn" data-s="set" data-sec="${s}">${fmtRest(s)}</button>`).join('')}
     </div>
-    <div class="row">
-      <input class="mm" inputmode="numeric" placeholder="分" style="width:70px">：
+    <div class="row end">
+      <input class="mm" inputmode="numeric" placeholder="分" style="width:70px"><span>：</span>
       <input class="ss" inputmode="numeric" placeholder="秒" style="width:70px">
       <button class="btn primary" data-s="custom">開始</button>
     </div>
@@ -600,55 +597,96 @@ function openSetMenu(ei, si) {
   });
 }
 
-/** 換單位：動作層級，連同已連上的舊紀錄一起（CSV 本來就沒有單位，數字照舊、只換單位）。 */
-async function toggleUnit(ei) {
-  const e = S.draft.exercises[ei];
-  const ex = S.program.exercises[e.exId];
-  const unit = (ex?.unit || e.unit) === 'kg' ? 'lb' : 'kg';
-  const nOld = S.sessions.filter(s => s.exercises.some(x => x.exId === e.exId)).length;
-  if (nOld && !(await ask(`把 ${nm(e.name)} 改成 ${unit}？過去 ${nOld} 場的數字不變、單位一起改成 ${unit}（Strong 的 CSV 本來就沒記單位）。`, `改成 ${unit}`))) return;
-  // 級距是跟單位走的：各單位分開記，換回來時還原
-  if (ex) { ex.steps = { ...(ex.steps || {}), [ex.unit]: ex.step }; ex.unit = unit; ex.step = ex.steps[unit] ?? null; await saveProgram(); }
-  for (const o of S.draft.exercises) if (o.exId === e.exId) o.unit = unit;
+const kindLabel = ex => (ex.kind === 'bodyweight' ? '自重' : `${ex.kind === 'added' ? '+' : ''}${ex.unit || 'kg'}`);
+
+/**
+ * 換單位／記錄方式（kg、lb、自重、負重 +kg／+lb）：動作層級，連同已連上的舊紀錄一起。
+ * 舊紀錄的數字不變（Strong 的 CSV 本來就沒記單位），容量重算。
+ */
+function openKindSheet(exId, after) {
+  const ex = S.program.exercises[exId];
+  if (!ex) return;
+  const opts = [['weighted', 'kg', 'kg'], ['weighted', 'lb', 'lb'], ['bodyweight', ex.unit || 'kg', '自重（只記次數）'], ['added', 'kg', '負重 +kg（引體、撐體加重）'], ['added', 'lb', '負重 +lb']];
+  openSheet(`
+    <div class="sh-head"><span></span><b>${esc(nm(ex.name))}</b><span></span></div>
+    <div class="menu">
+      ${opts.map(([k, u, label], i) => `<button data-s="k" data-i="${i}" class="${ex.kind === k && (k === 'bodyweight' || ex.unit === u) ? 'on' : ''}">${label}</button>`).join('')}
+      <button data-s="close" class="muted">取消</button>
+    </div>`, {
+    onAct: async (a, b, close) => {
+      close();
+      if (a !== 'k') return;
+      const [kind, unit] = opts[Number(b.dataset.i)];
+      await setExKind(exId, kind, unit);
+      after?.();
+    },
+  });
+}
+
+async function setExKind(exId, kind, unit) {
+  const ex = S.program.exercises[exId];
+  if (ex.kind === kind && ex.unit === unit) return;
+  const nOld = S.sessions.filter(s => s.exercises.some(x => x.exId === exId)).length;
+  if (nOld && ex.unit !== unit && !(await ask(`把 ${nm(ex.name)} 改成 ${unit}？過去 ${nOld} 場的數字不變、單位一起改成 ${unit}（Strong 的 CSV 本來就沒記單位）。`, `改成 ${unit}`))) return;
+  const wasBw = ex.kind === 'bodyweight';
+  // 級距跟單位走：各單位分開記，換回來時還原
+  if (ex.unit !== unit) { ex.steps = { ...(ex.steps || {}), [ex.unit]: ex.step }; ex.step = ex.steps[unit] ?? null; }
+  ex.kind = kind; ex.unit = unit;
+  await saveProgram();
+  for (const o of S.draft?.exercises || []) {
+    if (o.exId !== exId) continue;
+    o.unit = unit; o.kind = kind;
+    for (const st of o.sets) if (!st.done) st.w = kind === 'bodyweight' ? 0 : wasBw ? '' : st.w;
+  }
   const changed = [];
   for (const s of S.sessions) {
     let hit = false;
-    for (const x of s.exercises) if (x.exId === e.exId) { x.unit = unit; hit = true; }
+    for (const x of s.exercises) if (x.exId === exId) { x.unit = unit; hit = true; }
     if (hit) { const v = volume(s, S.program.exercises, S.settings.bodyweightKg); s.stats = { ...(s.stats || {}), volumeKg: v.kg, volumePartial: v.partial }; changed.push(s); }
   }
   if (changed.length) await store.putSessions(changed);
   S.prIdx = null;
-  saveDraft(); renderWorkout();
-  toast(`${nm(e.name)} 改成 ${unit}`);
+  if (S.draft) saveDraft();
+  toast(`${nm(ex.name)}：${kindLabel(ex)}`);
 }
 
-// 左滑刪除一組（照 Strong）：橫向滑超過一段距離就刪；直向滑照常捲動
+// 左滑一組露出「刪除」按鈕（照 Strong）；右滑或點別處收回；直向滑照常捲動
+const swipeW = sw => sw.querySelector('.swdel')?.offsetWidth || 84;
+function closeSwipes(except) {
+  document.querySelectorAll('.swipe.open').forEach(sw => {
+    if (sw === except) return;
+    sw.classList.remove('open');
+    sw.querySelector('.set').style.transform = '';
+    setTimeout(() => { if (!sw.classList.contains('open')) sw.classList.remove('on'); }, 160);
+  });
+}
 document.addEventListener('pointerdown', ev => {
   if (!S.draft || location.hash !== '#/workout' || ev.button > 0 || dragging) return;
+  if (ev.target.closest('.swdel')) return;
   const row = ev.target.closest('.swipe > .set');
-  if (!row) return;
+  if (!row) { closeSwipes(); return; }
+  const sw = row.parentElement;
+  const W = swipeW(sw);
+  const base = sw.classList.contains('open') ? -W : 0;
+  closeSwipes(sw);
   const x0 = ev.clientX, y0 = ev.clientY;
-  let mode = null, dx = 0;
+  let mode = null, dx = base;
   const mv = e => {
     const mx = e.clientX - x0, my = e.clientY - y0;
     if (!mode) {
-      if (Math.abs(mx) > 10 && Math.abs(mx) > Math.abs(my) * 1.2) { mode = 'swipe'; row.classList.add('swiping'); row.parentElement.classList.add('on'); document.activeElement?.blur?.(); }
+      if (Math.abs(mx) > 10 && Math.abs(mx) > Math.abs(my) * 1.2) { mode = 'swipe'; row.classList.add('swiping'); sw.classList.add('on'); document.activeElement?.blur?.(); }
       else if (Math.abs(my) > 10) { end(); return; }
       else return;
     }
-    dx = Math.min(0, mx);
+    dx = Math.max(-row.offsetWidth * 0.5, Math.min(0, base + mx));
     row.style.transform = `translateX(${dx}px)`;
-    row.parentElement.classList.toggle('armed', -dx > Math.min(110, row.offsetWidth * 0.3));
   };
   const end = () => {
     removeEventListener('pointermove', mv); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
-    if (mode !== 'swipe') return;
+    if (mode !== 'swipe') { if (base) closeSwipes(); return; }
     row.classList.remove('swiping');
-    const ei = Number(row.closest('.ex').dataset.ei), si = Number(row.dataset.si);
-    if (-dx > Math.min(110, row.offsetWidth * 0.3)) {
-      row.style.transform = 'translateX(-100%)';
-      setTimeout(() => { S.draft.exercises[ei].sets.splice(si, 1); saveDraft(); renderWorkout(); }, 150);
-    } else { row.style.transform = ''; row.parentElement.classList.remove('armed'); setTimeout(() => row.parentElement?.classList.remove('on'), 160); }
+    if (dx < -W / 2) { sw.classList.add('open'); row.style.transform = `translateX(${-W}px)`; }
+    else { sw.classList.add('open'); closeSwipes(); }
   };
   addEventListener('pointermove', mv); addEventListener('pointerup', end); addEventListener('pointercancel', end);
 });
@@ -713,12 +751,21 @@ function startDrag(ev, item, { container, itemSel, collapse, onDrop, scroller = 
   loop();
 }
 
-// 訓練中：按住 ≡ 立刻拖；按住動作名稱 0.35 秒也可以拖
+/** 按住 ≡ 立刻拖；按住動作名稱移動一點點也開始拖（名稱設了 touch-action:none，不會變成捲動頁面）。 */
+function dragFrom(ev, item, opts) {
+  if (ev.target.closest('.drag')) { ev.preventDefault(); startDrag(ev, item, opts); return; }
+  if (!ev.target.closest('.exname')) return;
+  const x0 = ev.clientX, y0 = ev.clientY;
+  const mv = e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 6) { stop(); startDrag(ev, item, opts); } };
+  const stop = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', stop); removeEventListener('pointercancel', stop); };
+  addEventListener('pointermove', mv); addEventListener('pointerup', stop); addEventListener('pointercancel', stop);
+}
+
 document.addEventListener('pointerdown', ev => {
   if (!S.draft || location.hash !== '#/workout' || ev.button > 0) return;
   const ex = ev.target.closest('#view .ex');
-  if (!ex) return;
-  const go = e => startDrag(e, ex, {
+  if (!ex || !ev.target.closest('.ex-head')) return;
+  dragFrom(ev, ex, {
     container: view(), itemSel: '.ex', collapse: 'reorder',
     onDrop: (f, t) => {
       const a = S.draft.exercises;
@@ -727,14 +774,6 @@ document.addEventListener('pointerdown', ev => {
       view().querySelectorAll('.ex')[t]?.scrollIntoView({ block: 'center' });
     },
   });
-  if (ev.target.closest('.ex-head .drag')) { ev.preventDefault(); go(ev); return; }
-  if (!ev.target.closest('.exname')) return;
-  const x0 = ev.clientX, y0 = ev.clientY;
-  let last = ev;
-  const mv = e => { last = e; if (Math.hypot(e.clientX - x0, e.clientY - y0) > 8) stop(); };
-  const stop = () => { clearTimeout(t); removeEventListener('pointermove', mv); removeEventListener('pointerup', stop); removeEventListener('pointercancel', stop); };
-  const t = setTimeout(() => { stop(); navigator.vibrate?.(30); go(last); }, 350);
-  addEventListener('pointermove', mv); addEventListener('pointerup', stop); addEventListener('pointercancel', stop);
 });
 
 // ---------------- 課表編輯（開始鍛鍊頁的「編輯」「新增課表」、預覽的「編輯」） ----------------
@@ -758,7 +797,7 @@ function openRoutineEditor(rid) {
           <button class="pill danger" data-s="del" aria-label="移除動作">✕</button>
         </div>
         <div class="sets">
-          <div class="set head ed"><span>訓練組</span><span>上一次</span><span>${ex.kind === 'bodyweight' ? '' : `${ex.kind === 'added' ? '+' : ''}${ex.unit}`}</span><span>次</span></div>
+          <div class="set head ed"><span>訓練組</span><span>上一次</span><button class="unit" data-s="unit" aria-label="換單位或記錄方式">${kindLabel(ex)}</button><span>次</span></div>
           ${Array.from({ length: it.sets }, (_, si) => `
             <div class="set ed" data-si="${si}">
               <button class="idx" data-s="delset" aria-label="刪除第 ${si + 1} 組">${si + 1}</button>
@@ -771,7 +810,7 @@ function openRoutineEditor(rid) {
       </div>`;
   };
   const body = () => `
-    <label class="field col">名稱<input class="rname" value="${esc(w.base)}" placeholder="例如 胸 C"></label>
+    <label class="field col">名稱<input class="rname" value="${esc(w.base)}" placeholder="不填就用第一個動作的名稱"></label>
     <div class="ed-list">${w.items.map(exBlock).join('') || '<p class="muted small">還沒有動作，按下面「新增動作」。</p>'}</div>
     <div class="row"><button class="btn tint wide" data-s="add">＋ 新增動作</button></div>
     <p class="muted small">「次」是次數上限：每組都做滿就加重。重量程式會算，不用填。點組號刪掉那組；按住 ≡ 上下拖曳調順序。</p>
@@ -803,6 +842,7 @@ function openRoutineEditor(rid) {
         else w.items[ii] = { ...w.items[ii], ex: id };
         redraw();
       } else if (a === 'del') { w.items.splice(ii, 1); redraw(); }
+      else if (a === 'unit') openKindSheet(w.items[ii].ex, redraw);
       else if (a === 'addset') { w.items[ii].sets = Math.min(12, w.items[ii].sets + 1); redraw(); }
       else if (a === 'delset') {
         if (w.items[ii].sets <= 1) { toast('至少一組；不要這個動作就按 ✕'); return; }
@@ -813,8 +853,14 @@ function openRoutineEditor(rid) {
         await saveProgram();
         close(); render();
       } else if (a === 'save') {
-        if (!w.base) { toast('要取個名稱'); return; }
         if (!w.items.length) { toast('至少要有一個動作'); return; }
+        // 沒取名就用第一個動作的名稱；撞名就加編號
+        if (!w.base) {
+          const b0 = nm(P.exercises[w.items[0].ex]?.name || '課表');
+          let n = 1, nmT = b0;
+          while (P.routines.some(r => r !== orig && r.base === nmT)) nmT = `${b0} ${++n}`;
+          w.base = nmT;
+        }
         if (P.routines.some(r => r !== orig && r.base === w.base)) { toast('已經有同名的課表'); return; }
         if (orig) { orig.base = w.base; orig.items = w.items; fixTitleEx(orig); }
         else P.routines.push({ id: `r${Date.now().toString(36)}`, base: w.base, mainCount: 1, items: w.items });
@@ -831,11 +877,10 @@ function openRoutineEditor(rid) {
     t.closest('.ed-ex').querySelectorAll('input[data-k="repMax"]').forEach(x => { if (x !== t) x.value = t.value; });
   });
   sheet.el.addEventListener('pointerdown', ev => {
-    const h = ev.target.closest('.ed-ex .drag');
-    if (!h) return;
-    ev.preventDefault();
+    const blk = ev.target.closest('.ed-ex');
+    if (!blk || !ev.target.closest('.ex-head') || ev.button > 0) return;
     readInputs();
-    startDrag(ev, h.closest('.ed-ex'), {
+    dragFrom(ev, blk, {
       container: sheet.el.querySelector('.ed-list'), itemSel: '.ed-ex', collapse: 'reorder',
       scroller: sheet.el.querySelector('.sheet'),
       onDrop: (f, t) => { w.items.splice(t, 0, w.items.splice(f, 1)[0]); redraw(); },
@@ -1280,18 +1325,10 @@ function renderSettings() {
     </div>
 
     <div class="card">
-      <h3>動作</h3>
-      <details class="sub">
-        <summary>單位、最小級距、休息秒數</summary>
-        <table class="cfg">
-          <tr><th>動作</th><th>單位</th><th>一格</th><th>休息</th></tr>
-          ${Object.entries(P.exercises).map(([id, e]) => `
-            <tr><td>${nmH(e.name)}</td>
-              <td><select data-ex="${id}" data-f="unit"><option ${e.unit === 'kg' ? 'selected' : ''}>kg</option><option ${e.unit === 'lb' ? 'selected' : ''}>lb</option></select></td>
-              <td><input data-ex="${id}" data-f="step" inputmode="decimal" value="${fmtW(e.step)}" placeholder="?"></td>
-              <td><input data-ex="${id}" data-f="rest" inputmode="numeric" value="${e.rest}"></td></tr>`).join('')}
-        </table>
-      </details>
+      <h3>文字大小</h3>
+      <div class="seg" role="group" aria-label="文字大小">
+        ${SCALES.map(v => `<button class="${scale() === v ? 'on' : ''}" data-act="scale" data-v="${v}">${Math.round(v * 100)}%</button>`).join('')}
+      </div>
     </div>
 
     <div class="card">
@@ -1438,7 +1475,8 @@ document.addEventListener('click', async ev => {
   if (act === 'preview') openPreview(b.dataset.rid);
   else if (act === 'redit') openRoutineEditor(b.dataset.rid);
   else if (act === 'radd') openRoutineEditor(null);
-  else if (act === 'unit') await toggleUnit(ei);
+  else if (act === 'unit') openKindSheet(S.draft.exercises[ei].exId, renderWorkout);
+  else if (act === 'swdel') { const si = Number(b.closest('.swipe').querySelector('.set').dataset.si); S.draft.exercises[ei].sets.splice(si, 1); saveDraft(); renderWorkout(); }
   else if (act === 'addwarm') {
     const e = S.draft.exercises[ei];
     const ex = S.program.exercises[e.exId] || e;
@@ -1456,6 +1494,7 @@ document.addEventListener('click', async ev => {
     st.r = p.r; row.querySelector('.r').value = p.r;
     saveDraft();
   }
+  else if (act === 'scale') { S.settings.scale = Number(b.dataset.v); await store.kvSet('settings', S.settings); applyScale(); renderSettings(); }
   else if (act === 'lang') { S.settings.lang = b.dataset.v; await store.kvSet('settings', S.settings); renderSettings(); }
   else if (act === 'tsort') { S.settings.startSort = b.dataset.v; await store.kvSet('settings', S.settings); renderStart(); }
   else if (act === 'empty') await startWorkout(null);
@@ -1518,16 +1557,7 @@ document.addEventListener('change', async ev => {
     } catch (e) { toast(`還原失敗：${e.message}`); }
     return;
   }
-  if (t.dataset.ex) {
-    const e = S.program.exercises[t.dataset.ex];
-    const f = t.dataset.f;
-    if (f === 'unit') e.unit = t.value;
-    else if (f === 'step') e.step = Number(t.value) > 0 ? Number(t.value) : null;
-    else if (f === 'rest') e.rest = Math.max(0, Math.round(Number(t.value)) || 0);
-    await saveProgram();
-    S.prIdx = null;
-    toast('已存');
-  }
+
 });
 
 // 訓練中改重量／次數：直接改 draft，不重畫（避免輸入框失焦）。
@@ -1570,6 +1600,7 @@ async function load() {
 
 async function main() {
   await load();
+  applyScale();
   if (!(await store.kvGet('program'))) await saveProgram();
   if (location.hash === '#/workout' && !S.draft) location.hash = '#/';
   render();

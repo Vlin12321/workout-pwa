@@ -58,6 +58,11 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 - fixtures 照使用者貼的原樣保留，包含 `../fitness/訓練紀錄.md` 標「待確認」的那兩筆疑似轉貼錯誤。
 - 資料目前只存在手機（IndexedDB）。第二階段接 Firestore（匿名登入），資料結構已按「一位使用者一份」設計。
 
+## 樣式
+
+- `css/style.css` 一律用 rem（1px 邊框除外）：設定頁「文字大小」靠改 html 的 font-size 整體縮放，寫 px 的地方不會跟著縮。不要用 CSS zoom（測過版面會壞）。
+- 彈出框鎖背景用 `html.lock`（overflow:hidden），不要把 body 設 position:fixed（iPhone 主畫面 App 底部會露出色塊）。
+
 ## 部署
 
 GitHub repo `Vlin12321/workout-pwa`（公開，Pages 免費版需要），Pages 從 main 根目錄出。
