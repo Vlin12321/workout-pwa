@@ -22,6 +22,7 @@ python tools/make_icons.py          # 改圖示時
 index.html / css/style.css / manifest.webmanifest / sw.js / icons/
 js/
   version.js          VERSION
+  library.js          內建動作庫（名稱｜部位｜類別），動作選單用；不收有氧、計時、輔助類
   program.js          預設課表（六個、輪替順序）與動作設定（單位、最小級距、自重/負重、休息秒數、匯入別名）
                       只是第一次開 App 的預設值；使用者改過的存在 IndexedDB，不回寫這個檔
   store.js            IndexedDB：kv（program、settings、draft、snapshot）＋ sessions

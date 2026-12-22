@@ -1,4 +1,5 @@
 import { VERSION } from './version.js';
+import { LIBRARY, PARTS, CATS, kindOfCat } from './library.js';
 import { defaultProgram, routineTitle } from './program.js';
 import * as store from './store.js';
 import { parseWorkouts, mapToProgram, normName, findExercise } from './engine/parse.js';
@@ -113,6 +114,7 @@ const sortSessions = () => S.sessions.sort((a, b) => String(a.start).localeCompa
 const exOf = e => S.program.exercises[e.exId] || { name: e.name, unit: e.unit || '', kind: 'weighted' };
 const getPrIdx = () => (S.prIdx ||= prIndex(S.sessions, S.program.exercises));
 const saveProgram = () => store.kvSet('program', S.program);
+const bigTitle = t => `<div class="title-row"><h1 class="big-title">${t}</h1><span class="ver">v${VERSION}</span></div>`;
 
 // ---------------- 規則 ----------------
 
@@ -169,7 +171,7 @@ function renderStart() {
   const routines = S.program.routines;
   const nextId = nextRoutineId(routines, S.sessions);
   view().innerHTML = `
-    <h1 class="big-title">開始鍛鍊</h1>
+    ${bigTitle('開始鍛鍊')}
     ${S.draft ? `
       <div class="card resume">
         <div><b>進行中：</b>${esc(S.draft.title)}（${fmtDate(S.draft.start)} 開始）</div>
@@ -283,6 +285,7 @@ function renderWorkout() {
   if (!d) { location.hash = '#/'; return; }
   view().innerHTML = `
     <div class="wbar">
+      <button class="pill timer" data-act="timer" aria-label="自選計時器">⏱</button>
       <div class="elapsed" id="elapsed">0:00</div>
       <div class="wtitle">${esc(d.title)}</div>
       <button class="btn ghost danger slim" data-act="discard">放棄</button>
@@ -320,11 +323,11 @@ function renderWorkout() {
             ${e.warmup === 'single' ? '選配熱身' : '熱身'}（不記錄）：${wu.map(x => `${ex.kind === 'added' ? '+' : ''}${fmtW(x.w)}×${x.r}`).join(' · ')}
           </div>` : ''}
         <div class="sets">
-          <div class="set head"><span>組</span><span>上次</span><span>${wHead}</span><span>次</span><span>✓</span></div>
+          <div class="set head"><span>訓練組</span><span>上一次</span><span>${wHead}</span><span>次</span><span>✓</span></div>
           ${e.sets.map((s, si) => `
             <div class="set ${s.done ? 'done' : ''}" data-si="${si}">
               <span class="idx">${si + 1}</span>
-              <span class="prev">${prev[si] ? esc(e.kind === 'bodyweight' ? `×${prev[si].r}` : `${e.kind === 'added' ? '+' : ''}${fmtW(prev[si].w)}×${prev[si].r}`) : '—'}</span>
+              <span class="prev">${prev[si] ? esc(setLabel(prev[si], e)) : '—'}</span>
               ${e.kind === 'bodyweight'
                 ? '<span class="bw">自重</span>'
                 : `<input class="w" inputmode="decimal" value="${fmtW(s.w)}" aria-label="重量">`}
@@ -341,8 +344,9 @@ function renderWorkout() {
   tick();
 }
 
-function startRest(seconds) {
+function startRest(seconds, label = '休息') {
   if (!(seconds > 0)) return;
+  S.draft.restLabel = label;
   S.draft.restEnd = Date.now() + seconds * 1000;
   S.draft.restAlerted = false;
   saveDraft();
@@ -362,6 +366,7 @@ function tick() {
   const left = Math.ceil((d.restEnd - Date.now()) / 1000);
   bar.classList.add('show');
   bar.classList.toggle('over', left <= 0);
+  $('#rest-label').textContent = d.restLabel || '休息';
   $('#rest-time').textContent = left > 0 ? `${Math.floor(left / 60)}:${pad(left % 60)}` : '休息結束';
   if (left <= 0 && !d.restAlerted) {
     d.restAlerted = true;
@@ -447,6 +452,36 @@ function openRestSheet(ei) {
       for (const o of S.draft.exercises) if (o.exId === e.exId) o.rest = sec;
       saveDraft(); renderWorkout();
       toast(`${e.name} 休息 ${fmtRest(sec)}`);
+    },
+  });
+}
+
+/** 左上角的自選計時器：跟組間休息共用底下那條倒數，不記到任何動作。 */
+function openTimerSheet() {
+  const opts = [30, 60, 90, 120, 150, 180, 240, 300, 600];
+  openSheet(`
+    <div class="sh-head"><span></span><b>計時器</b><span></span></div>
+    <div class="restgrid">
+      ${opts.map(s => `<button class="btn" data-s="set" data-sec="${s}">${fmtRest(s)}</button>`).join('')}
+    </div>
+    <div class="row">
+      <input class="mm" inputmode="numeric" placeholder="分" style="width:70px">：
+      <input class="ss" inputmode="numeric" placeholder="秒" style="width:70px">
+      <button class="btn primary" data-s="custom">開始</button>
+    </div>
+    ${S.draft?.restEnd ? '<div class="row"><button class="btn ghost" data-s="stop">停止目前的倒數</button></div>' : ''}`, {
+    onAct: (a, b, close) => {
+      let sec;
+      if (a === 'set') sec = Number(b.dataset.sec);
+      else if (a === 'custom') {
+        const sh = b.closest('.sheet');
+        sec = (Math.round(Number(sh.querySelector('.mm').value)) || 0) * 60 + (Math.round(Number(sh.querySelector('.ss').value)) || 0);
+      } else if (a === 'stop') { close(); S.draft.restEnd = null; saveDraft(); tick(); return; }
+      else return;
+      if (!(sec > 0) || sec > 3600) { toast('時間要在 1 秒到 60 分之間'); return; }
+      close();
+      unlockAudio();
+      startRest(sec, '計時');
     },
   });
 }
@@ -561,79 +596,117 @@ async function discardDraft() {
   render();
 }
 
-// ---------------- 選動作 ----------------
+// ---------------- 選動作（版面照 Strong 的「運動」頁：字母分組、部位／類別篩選、右側索引） ----------------
 
-/** 歷史紀錄裡、還沒對到任何動作的名稱（CSV 裡的舊動作），依場數多到少。 */
-function historyOnlyNames() {
-  const m = new Map();
+const catOfKind = ex => (ex.kind === 'added' ? 'wbw' : ex.kind === 'bodyweight' ? 'bw' : '');
+
+/**
+ * 動作清單＝內建動作庫＋課表裡的動作＋Strong 紀錄裡還沒對到的動作，同名合併。
+ * 每項：{ name, part, cat, exId（已建立的動作才有）, n（練過幾場）, last（最近一次）, histName }
+ */
+function buildCatalog() {
+  const items = new Map();
+  for (const L of LIBRARY) items.set(normName(L.name), { ...L, exId: null, n: 0, last: '' });
+  const exCount = new Map(), histName = new Map();
   for (const s of S.sessions) {
     for (const e of s.exercises) {
-      if (e.exId || !e.name) continue;
-      const k = normName(e.name);
-      const x = m.get(k) || { name: e.name, n: 0, last: '' };
-      x.n++; if (s.start > x.last) { x.last = s.start; x.name = e.name; }
-      m.set(k, x);
+      const [m, k, nm] = e.exId ? [exCount, e.exId, null] : e.name ? [histName, normName(e.name), e.name] : [];
+      if (!m) continue;
+      const c = m.get(k) || { name: nm, n: 0, last: '' };
+      c.n++; if (s.start > c.last) { c.last = s.start; if (nm) c.name = nm; }
+      m.set(k, c);
     }
   }
-  return [...m.values()].sort((a, b) => b.n - a.n);
+  for (const [id, ex] of Object.entries(S.program.exercises)) {
+    const lib = [ex.name, ...(ex.aliases || [])].map(normName).map(k => items.get(k)).find(x => x && !x.exId);
+    if (lib) items.delete(normName(lib.name));
+    const c = exCount.get(id) || { n: 0, last: '' };
+    items.set(normName(ex.name), { name: ex.name, part: lib?.part || 'other', cat: catOfKind(ex) || (lib && !['bw', 'wbw'].includes(lib.cat) ? lib.cat : 'other'), exId: id, n: c.n, last: c.last });
+  }
+  for (const [k, c] of histName) {
+    const it = items.get(k);
+    if (it && it.exId) continue;
+    if (it) { it.n += c.n; it.last = c.last; it.histName = c.name; }
+    else items.set(k, { name: c.name, part: 'other', cat: '', exId: null, n: c.n, last: c.last, histName: c.name });
+  }
+  return [...items.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
 }
 
-function pickerList(q) {
-  const nq = normName(q);
-  const hit = name => !nq || normName(name).includes(nq);
-  const mine = Object.entries(S.program.exercises).filter(([, e]) => hit(e.name)).sort((a, b) => a[1].name.localeCompare(b[1].name));
-  const hist = historyOnlyNames().filter(x => hit(x.name));
-  const exact = nq && (mine.some(([, e]) => normName(e.name) === nq) || hist.some(x => normName(x.name) === nq));
-  return `
-    ${q.trim() && !exact ? `<button class="pitem new" data-s="new">＋ 建立新動作「${esc(q.trim())}」</button>` : ''}
-    ${mine.length ? '<div class="plabel">動作</div>' : ''}
-    ${mine.map(([id, e]) => `<button class="pitem" data-s="pick" data-id="${esc(id)}"><span>${esc(e.name)}</span><span class="muted small">${e.kind === 'bodyweight' ? '自重' : e.unit}</span></button>`).join('')}
-    ${hist.length ? '<div class="plabel">Strong 紀錄裡的其他動作</div>' : ''}
-    ${hist.map(x => `<button class="pitem" data-s="hist" data-name="${esc(x.name)}"><span>${esc(x.name)}</span><span class="muted small">${x.n} 場 · ${x.last.slice(0, 7)}</span></button>`).join('')}
-    ${!mine.length && !hist.length && !q.trim() ? '<p class="muted">沒有動作。</p>' : ''}`;
-}
+const letterOf = name => (/^[a-z]/i.test(name) ? name[0].toUpperCase() : '#');
 
-/** 開動作選單，回傳選到的動作 id（取消回 null）。 */
+/** 開動作選單，回傳選到的動作 id（取消回 null）。選到還沒建立的動作會先設定單位、類型。 */
 function pickExercise(title = '選動作') {
+  const all = buildCatalog();
   return new Promise(resolve => {
     let done = false;
     const finish = v => { if (!done) { done = true; resolve(v); } };
     const sh = openSheet(`
-      <div class="sh-head"><button class="link" data-s="close">取消</button><b>${esc(title)}</b><span></span></div>
-      <input class="search" type="search" placeholder="搜尋動作" autocomplete="off">
-      <div class="plist"></div>`, {
+      <div class="pk-top">
+        <div class="sh-head"><button class="link" data-s="close">取消</button><b>${esc(title)}</b><button class="link" data-s="new">新增</button></div>
+        <input class="search" type="search" placeholder="搜尋" autocomplete="off">
+        <div class="pk-filters">
+          <select class="fpart"><option value="">任何身體部位</option>${Object.entries(PARTS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+          <select class="fcat"><option value="">任何類別</option>${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+          <select class="fsort"><option value="az">A→Z</option><option value="n">練最多</option><option value="last">最近練</option></select>
+        </div>
+      </div>
+      <div class="plist"></div>
+      <div class="azbar"></div>`, {
       full: true,
       onAct: async (a, b, close) => {
         if (a === 'dismiss' || a === 'close') { close(); finish(null); }
-        else if (a === 'pick') { close(); finish(b.dataset.id); }
-        else if (a === 'hist' || a === 'new') {
-          const name = a === 'hist' ? b.dataset.name : q.value.trim();
+        else if (a === 'az') sh.el.querySelector(`[data-az="${b.dataset.l}"]`)?.scrollIntoView({ block: 'start' });
+        else if (a === 'pick') {
+          const it = shown[Number(b.dataset.i)];
           close();
-          finish(await newExerciseSheet(name));
-        }
+          finish(it.exId || await newExerciseSheet(it.histName || it.name, { kind: kindOfCat(it.cat) }));
+        } else if (a === 'new') { close(); finish(await newExerciseSheet(q.value.trim(), {})); }
       },
     });
-    const q = sh.el.querySelector('.search');
-    const list = sh.el.querySelector('.plist');
-    const draw = () => { list.innerHTML = pickerList(q.value); };
+    const $$ = c => sh.el.querySelector(c);
+    const q = $$('.search'), fp = $$('.fpart'), fc = $$('.fcat'), fs = $$('.fsort');
+    let shown = [];
+    const draw = () => {
+      const nq = normName(q.value);
+      shown = all.filter(it => (!nq || normName(it.name).includes(nq)) && (!fp.value || it.part === fp.value) && (!fc.value || it.cat === fc.value));
+      const az = fs.value === 'az';
+      if (fs.value === 'n') shown.sort((a, b) => b.n - a.n);
+      else if (fs.value === 'last') shown.sort((a, b) => b.last.localeCompare(a.last));
+      let html = '', cur = null;
+      const letters = [];
+      shown.forEach((it, i) => {
+        const l = letterOf(it.name);
+        if (az && l !== cur) { html += `<div class="pk-letter" data-az="${l}">${l}</div>`; letters.push(l); cur = l; }
+        const sub = [PARTS[it.part] || '其他', CATS[it.cat], it.n ? `練過 ${it.n} 場` : '', it.last ? `最近 ${it.last.slice(0, 7)}` : ''].filter(Boolean).join(' · ');
+        html += `<button class="pk-item" data-s="pick" data-i="${i}">
+          <span class="pk-av">${esc(it.name[0])}</span>
+          <span class="pk-txt"><b>${esc(it.name)}</b><span>${esc(sub)}</span></span>
+        </button>`;
+      });
+      if (!shown.length) html = `<p class="muted pad">找不到。${q.value.trim() ? `按右上「新增」建立「${esc(q.value.trim())}」。` : ''}</p>`;
+      $$('.plist').innerHTML = html;
+      $$('.azbar').innerHTML = az ? letters.map(l => `<button data-s="az" data-l="${l}">${l}</button>`).join('') : '';
+    };
     q.addEventListener('input', draw);
+    [fp, fc, fs].forEach(x => x.addEventListener('change', draw));
     draw();
   });
 }
 
-/** 新增動作：設定單位與類型。同名的舊紀錄一起連上，「上次」和加重才有資料。 */
-function newExerciseSheet(name) {
+/** 新增動作：設定單位與類型。同名的 Strong 舊紀錄一起連上，「上次」和加重才有資料。 */
+function newExerciseSheet(name, { unit = 'kg', kind = 'weighted' } = {}) {
   const n = normName(name);
-  const matches = S.sessions.filter(s => s.exercises.some(e => !e.exId && normName(e.name) === n)).length;
+  const matches = n ? S.sessions.filter(s => s.exercises.some(e => !e.exId && normName(e.name) === n)).length : 0;
+  const opt = (v, cur, label) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${label}</option>`;
   return new Promise(resolve => {
     openSheet(`
       <div class="sh-head"><button class="link" data-s="close">取消</button><b>新動作</b><button class="link" data-s="ok">建立</button></div>
-      <label class="field col">名稱<input class="nm" value="${esc(name)}"></label>
-      <label class="field col">單位<select class="un"><option value="kg">kg</option><option value="lb">lb</option></select></label>
-      <label class="field col">類型<select class="kd">
-        <option value="weighted">一般（記重量）</option>
-        <option value="added">負重（引體這類，記 +kg）</option>
-        <option value="bodyweight">自重（只記次數）</option>
+      <label class="field col">名稱<input class="nm" value="${esc(name)}" placeholder="例如 Incline Bench Press (Dumbbell)"></label>
+      <label class="field col">單位<select class="un">${opt('kg', unit, 'kg')}${opt('lb', unit, 'lb')}</select></label>
+      <label class="field col">記錄方式<select class="kd">
+        ${opt('weighted', kind, '一般（記重量）')}
+        ${opt('added', kind, '負重（引體這類，記 +kg）')}
+        ${opt('bodyweight', kind, '自重（只記次數）')}
       </select></label>
       ${matches ? `<p class="muted small">Strong 紀錄裡有 ${matches} 場做過「${esc(name)}」，建立後會一起連上。CSV 沒記單位，請選當時在 Strong 用的單位；選錯之後可以在設定改。</p>` : ''}`, {
       full: true,
@@ -708,7 +781,7 @@ function renderSummary(id) {
   const r = s.routineId && routineById(s.routineId);
   const plan = r ? planFor(s.routineId) : [];
   view().innerHTML = `
-    <h1 class="big-title">做得好！</h1>
+    ${bigTitle('做得好！')}
     <div class="hcard static">
       <div class="hc-title">${esc(s.title)}</div>
       <div class="hc-date">${fmtLong(s.start)} 開始</div>
@@ -768,7 +841,7 @@ function renderHistory() {
     body += histCard(s, idx.get(s.id)?.count || 0);
   }
   view().innerHTML = `
-    <h1 class="big-title">歷程</h1>
+    ${bigTitle('歷程')}
     ${all.length ? `<div class="muted small pad">共 ${all.length} 場</div>` : '<div class="card">還沒有紀錄。到「設定」選 Strong 匯出的 CSV，就會把全部歷史匯進來。</div>'}
     ${body}
     ${all.length > list.length ? `<div class="pad"><button class="btn big" data-act="morehist">再顯示 ${Math.min(HIST_PAGE, all.length - list.length)} 場（還有 ${all.length - list.length} 場）</button></div>` : ''}
@@ -817,7 +890,7 @@ function renderSettings() {
   const P = S.program;
   const ip = S.importPreview;
   view().innerHTML = `
-    <h1 class="big-title">設定</h1>
+    ${bigTitle('設定')}
     <div class="card">
       <h3>匯入 Strong 訓練</h3>
       <p class="muted small"><b>全部歷史：</b>Strong →「設定」→「匯出 Strong 資料」存成 CSV 檔，在這裡選檔。<br>
@@ -1057,6 +1130,7 @@ document.addEventListener('click', async ev => {
     e.sets.push({ w: lastSet.w, r: lastSet.r, target: null, done: false });
     saveDraft(); renderWorkout();
   } else if (act === 'rest') openRestSheet(ei);
+  else if (act === 'timer') openTimerSheet();
   else if (act === 'exmenu') openExMenu(ei);
   else if (act === 'addex') await addExerciseToDraft();
   else if (act === 'step') await setStep(ei, Number(b.dataset.step));

@@ -204,3 +204,19 @@ textarea { width: 100%; resize: vertical; }
 .tabs a { flex: 1; height: var(--nav-h); color: #7d8793; text-decoration: none; font-size: 12.5px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
 .tabs a svg { width: 26px; height: 26px; }
 .tabs a.on { color: #fff; }
+.title-row { display: flex; align-items: baseline; justify-content: space-between; padding-right: 16px; }
+.ver { color: var(--muted); font-size: 13px; }
+
+/* 動作選單（照 Strong 的運動頁） */
+.pk-top { position: sticky; top: -16px; z-index: 2; background: var(--sheet); margin: -16px -16px 0; padding: 16px 16px 6px; }
+.pk-filters { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
+.pk-filters select { background: #1c2027; text-align: center; font-weight: 700; font-size: 15px; min-height: 40px; }
+.pk-letter { color: var(--muted); font-size: 17px; padding: 14px 0 4px; border-bottom: 1px solid var(--line2); scroll-margin-top: 150px; }
+.pk-item { display: flex; gap: 14px; align-items: center; width: calc(100% - 18px); font: inherit; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line2); color: var(--text); padding: 10px 0; cursor: pointer; }
+.pk-av { flex: none; width: 46px; height: 46px; border-radius: 10px; background: var(--raise); display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 800; color: var(--muted); }
+.pk-txt { display: flex; flex-direction: column; min-width: 0; }
+.pk-txt b { font-size: 17px; }
+.pk-txt span { color: var(--muted); font-size: 14px; }
+.azbar { position: fixed; right: 2px; top: 50%; transform: translateY(-40%); display: flex; flex-direction: column; z-index: 3; }
+.azbar button { font: inherit; background: none; border: 0; color: var(--accent); font-size: 12px; font-weight: 700; padding: 1px 4px; cursor: pointer; line-height: 1.25; }
+.pill.timer { font-size: 18px; padding: 4px 10px; }
