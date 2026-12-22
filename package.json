@@ -1,0 +1,9 @@
+{
+  "name": "workout-pwa",
+  "private": true,
+  "type": "module",
+  "description": "版本號在 js/version.js（App 要讀得到），這裡不放 version，避免兩邊不同步",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

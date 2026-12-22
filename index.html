@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111418">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="訓練">
+  <meta name="robots" content="noindex">
+  <title>訓練紀錄</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <span class="brand">訓練紀錄</span>
+    <span class="muted small" id="ver"></span>
+  </header>
+  <main id="view"></main>
+  <div id="rest" class="rest">
+    <span class="muted">休息</span>
+    <span id="rest-time" class="rest-time">0:00</span>
+    <button class="btn chip" data-act="rest-plus">＋30 秒</button>
+    <button class="btn chip" data-act="rest-skip">跳過</button>
+  </div>
+  <div id="toast" class="toast"></div>
+  <nav class="tabs">
+    <a href="#/">今天</a>
+    <a href="#/history">紀錄</a>
+    <a href="#/settings">設定</a>
+  </nav>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
