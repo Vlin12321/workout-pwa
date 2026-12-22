@@ -7,6 +7,7 @@ import { parseWorkouts, mapToProgram, normName, findExercise } from './engine/pa
 import { parseStrongCsv, looksLikeStrongCsv } from './engine/csv.js';
 import { nextTarget, historyFor, applyStep } from './engine/progression.js';
 import { volume, prs, durationMin, warmupSets, nextRoutineId, lastDateOf, prIndex, bestSet, e1rm } from './engine/stats.js';
+import { PART_LIST, partSets, roundSessions, roundCount, partStatus } from './engine/parts.js';
 
 // ---------------- 狀態 ----------------
 
@@ -18,6 +19,8 @@ const S = {
   importPreview: null,
   persist: '…',
   prIdx: null,         // 逐組 PR 標記（快取；場次或動作變了就清掉）
+  statRound: 0,        // 統計頁：0＝最近一輪，往前翻 +1
+  statOpen: new Set(), // 統計頁：展開來源動作的部位
 };
 
 const $ = sel => document.querySelector(sel);
@@ -1325,6 +1328,48 @@ function openDetail(id) {
   });
 }
 
+// ---------------- 統計 ----------------
+
+const md = iso => { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()}`; };
+
+function renderStats() {
+  const ids = S.program.routines.map(r => r.id);
+  const total = roundCount(S.sessions, ids);
+  const k = Math.min(S.statRound, Math.max(0, total - 1));
+  S.statRound = k;
+  const { sessions, missing } = roundSessions(S.sessions, ids, k);
+  const { totals, detail, unknown } = partSets(sessions, e => exOf(e).name);
+  const top = Math.max(20, ...PART_LIST.map(p => totals[p.id]));
+  const pct = n => `${Math.min(100, (n / top) * 100).toFixed(1)}%`;
+  const rows = PART_LIST.filter(p => p.target != null || totals[p.id] > 0).map(p => {
+    const n = totals[p.id];
+    const st = partStatus(p, n) || 'none';
+    const open = S.statOpen.has(p.id);
+    return `
+      <div class="pt-row" data-act="ptoggle" data-pid="${p.id}">
+        <div class="pt-label">${p.label}</div>
+        <div class="pt-bar"><i class="pt-fill ${st}" style="width:${pct(n)}"></i>${p.target != null ? `<b class="pt-target" style="left:${pct(p.target)}"></b>` : ''}</div>
+        <div class="pt-num ${st}">${fmtW(n)}</div>
+      </div>
+      ${open ? `<div class="pt-detail">${detail[p.id].length ? detail[p.id].map(d => `${esc(nm(d.name))} ${fmtW(d.sets)}`).join('<br>') : '這一輪沒有'}${p.id === 'other' ? '<br><span class="muted">內收、下背、小腿不在目標內</span>' : ''}</div>` : ''}`;
+  }).join('');
+  view().innerHTML = `
+    ${bigTitle('統計')}
+    <div class="card">
+      <div class="sec-row0"><h3>部位組數</h3><span class="muted small">${sessions.length ? `${md(sessions[0].start)}～${md(sessions[sessions.length - 1].start)}` : ''}</span></div>
+      ${total ? `
+      <div class="pt-nav">
+        <button class="btn chip" data-act="pround" data-d="1" ${k + 1 >= total ? 'disabled' : ''}>‹ 前一輪</button>
+        <b>${k === 0 ? '最近一輪' : `往前第 ${k} 輪`}</b>
+        <button class="btn chip" data-act="pround" data-d="-1" ${k === 0 ? 'disabled' : ''}>後一輪 ›</button>
+      </div>
+      <div class="muted small">一輪＝每個課表各取一場（共 ${ids.length} 場）。直線是目標 10 組；紅＝不到 10，橘＝超過上限（手臂 16、其他 20）。點一列看是哪些動作算的。</div>
+      ${missing.length ? `<div class="warn-text small">這一輪沒有：${missing.map(id => esc(routineById(id)?.base || id)).join('、')}</div>` : ''}
+      <div class="pt-list">${rows}</div>
+      ${unknown.length ? `<div class="muted small">認不出部位、沒算進去：${unknown.map(n => esc(nm(n))).join('、')}</div>` : ''}` : '<p class="muted">還沒有紀錄。</p>'}
+    </div>`;
+}
+
 // ---------------- 設定 ----------------
 
 /** 課表名稱用到的動作被換掉或刪掉時，titleEx 跟著調整。 */
@@ -1480,11 +1525,12 @@ async function exportBackup() {
 
 function render() {
   const h = location.hash || '#/';
-  const tab = h.startsWith('#/history') ? '#/history' : h.startsWith('#/settings') ? '#/settings' : '#/';
+  const tab = h.startsWith('#/history') ? '#/history' : h.startsWith('#/stats') ? '#/stats' : h.startsWith('#/settings') ? '#/settings' : '#/';
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === tab));
   if (h === '#/workout') { renderWorkout(); keepAwake(true); }
   else if (h.startsWith('#/summary/')) renderSummary(decodeURIComponent(h.slice(10)));
   else if (h === '#/history') renderHistory();
+  else if (h === '#/stats') renderStats();
   else if (h === '#/settings') renderSettings();
   else renderStart();
   tick();
@@ -1499,6 +1545,8 @@ document.addEventListener('click', async ev => {
   const ei = exEl ? Number(exEl.dataset.ei) : null;
 
   if (act === 'preview') openPreview(b.dataset.rid);
+  else if (act === 'ptoggle') { const id = b.dataset.pid; S.statOpen.has(id) ? S.statOpen.delete(id) : S.statOpen.add(id); renderStats(); }
+  else if (act === 'pround') { S.statRound = Math.max(0, S.statRound + Number(b.dataset.d)); renderStats(); }
   else if (act === 'redit') openRoutineEditor(b.dataset.rid);
   else if (act === 'radd') openRoutineEditor(null);
   else if (act === 'taginfo') openTagInfo();

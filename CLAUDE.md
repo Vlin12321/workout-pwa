@@ -27,13 +27,14 @@ js/
   program.js          預設課表（六個、輪替順序）與動作設定（單位、最小級距、自重/負重、休息秒數、匯入別名）
                       只是第一次開 App 的預設值；使用者改過的存在 IndexedDB，不回寫這個檔
   store.js            IndexedDB：kv（program、settings、draft、snapshot）＋ sessions
-  app.js              畫面（版面照 Strong）：開始鍛鍊（課表清單＋預覽＋課表編輯 openRoutineEditor）/ 訓練中（拖曳排序 startDrag）/ 完成摘要 / 歷程（卡片＋詳細頁）/ 設定（匯入、文字大小、語系、備份；動作的單位／級距改在訓練中表頭的單位選單 openKindSheet）
+  app.js              畫面（版面照 Strong）：開始鍛鍊（課表清單＋預覽＋課表編輯 openRoutineEditor）/ 訓練中（拖曳排序 startDrag）/ 完成摘要 / 歷程（卡片＋詳細頁）/ 統計（renderStats：部位組數）/ 設定（匯入、文字大小、語系、備份；動作的單位／級距改在訓練中表頭的單位選單 openKindSheet）
                       動作選單 pickExercise()：可搜尋；Strong 舊紀錄裡沒對到的動作「建立」後會把同名舊紀錄連上（補 exId、重算容量）
   engine/             純函式零 DOM，全部有測試
     progression.js    第一層規則（雙重漸進、停滯標記、級距未知時 needsStep）
     parse.js          Strong 分享文字與簡寫格式的解析、對應課表與動作（mapToProgram）
     csv.js            Strong「匯出 Strong 資料」CSV 的解析（格式觀察寫在檔頭：沒有單位欄、標記列）
     stats.js          容量、PR（Epley 估計 1RM）、時長、熱身提示、課表輪替；prIndex 逐組 PR 標記（1RM／整場容量／同次數以上最重）
+    parts.js          部位組數（動作名稱→部位的規則表、一輪＝每課表各取第 k 場）；tests/parts.test.js 用使用者 10-19 手算表驗證
 tests/                整個目錄只在本機（gitignore）：fixtures 是真實訓練資料，期望值也是實際重量次數
   fixtures/
 ```
@@ -68,13 +69,21 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 GitHub repo `Vlin12321/workout-pwa`（公開，Pages 免費版需要），Pages 從 main 根目錄出。
 `tests/` 不進 repo（見上）。repo 裡不放任何訓練資料，資料只在手機。
 
-## 目前狀態與待辦（2026-12-22 交接，v0.2.7）
+## 目前狀態與待辦（2026-12-22，v0.2.8）
 
 企劃已同步到 v0.2.7（開頭「目前進度」一節＋「已確認的決定」表）。
 
 - **MVP 功能都上線了**，等使用者用 iPhone 實練一輪（六場）不開 Strong＝驗收。他回報手感問題就照單修，一次一版。
-- MVP 唯一沒做的：匯入 Strong 時把「第一組低於該場最重組 90%」標成「可能是熱身」並列清單確認（企劃「熱身組」一節）。影響只有容量偏高，加重判斷不受影響；要做先問他。
-- 第二階段全未做：Firestore 同步（匿名登入）、每輪檢討（排程讀 Firestore→寫待確認變更→推 TG）、部位組數表、重量趨勢圖、記錄實際組間休息秒數。順序跟他確認再動工。
+- 匯入熱身標記：**不做**（2026-12-22 使用者說匯入的紀錄都不含熱身組）。
+- 第二階段（2026-12-22 重新定案，未動工）：
+  - 順序：~~部位組數表~~（v0.2.8 完成）→ 每場比對與建議卡 → 趨勢圖（統計頁下半＋歷程詳細頁點動作名）→ Firestore＋排程檢討。
+  - 檢討改成**每場跟同課表上一次比**（完成摘要頁標進步／持平／退步＋建議卡「套用／略過」），不等六個課表一輪。
+  - **不做組間休息秒數**：休息一律假設足夠，建議裡不出「休息太短」。
+  - **停滯不換變化式**：建議卡只有「減 1 組」；`../fitness/增重計畫.md` 規則 4 與企劃要同步改。
+  - 建議卡規則（2026-12-22 使用者定案，依據 `docs/research-progression-firebase.md`）：停滯 3 場→減 1 組（每動作最多減 1 次、不低於 2 組）；減組後仍停滯→下一場降約 10%（取可掛重量）、組數恢復再爬；退步 1 場只標記，連續 2 場退步＝停滯；自重做滿→提示改負重（從最小一級）；減組後做滿加重→提示加回那組。
+  - 部位組數不足的「加組建議」交給 AI（Firestore＋排程之後）；在那之前統計頁只標紅，使用者要看就在對話裡讀資料給建議。
+  - 體重×主項判斷表留在對話，App 不做。
 - 休息倒數通知：iOS PWA 做不到本機通知，要原生 App（Capacitor Local Notifications）；他說先不做。
 - 使用者的溝通方式：一次丟編號清單（常附 Strong 截圖），直接照做；真的有歧義才問。介面大致照 Strong，但他要求的差異化（單欄課表清單、中英切換、文字大小）要保留，不要做運動／商店頁，不要用 Strong 的動作圖（用字母方塊）。
-- 每次瀏覽器測試完要刪掉測試用 IndexedDB（`workout-pwa`）並 preview_stop。
+- 每次瀏覽器測試完要刪掉測試用 IndexedDB（`workout-pwa`）並 preview_stop。刪法：先導到同源的 `/manifest.webmanifest`（App 不在跑、沒占連線）再 `indexedDB.deleteDatabase`。
+- 瀏覽器窗格的 `localhost:8782` IndexedDB 在 2026-12-22 卡死（open／delete 都不回應），改用 `http://127.0.0.1:8782` 測；測試資料用 fetch `/tests/fixtures/…csv` 塞進 `#impcsv` 再 dispatch change（file_upload 工具對 hidden input 沒效）。
