@@ -75,9 +75,9 @@ const PR_LABEL = { '1rm': '1RM', vol: '容量', weight: '重量', reps: '次數'
 // ---------------- 底部彈出框 ----------------
 
 /** 開一個底部（或全螢幕）彈出框。框裡的按鈕用 data-s，不用 data-act，免得被全頁的點擊處理接走。 */
-function openSheet(html, { full = false, onAct } = {}) {
+function openSheet(html, { full = false, center = false, onAct } = {}) {
   const bg = document.createElement('div');
-  bg.className = 'sheet-bg' + (full ? ' full' : '');
+  bg.className = 'sheet-bg' + (full ? ' full' : '') + (center ? ' mid' : '');
   bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
   const close = () => { if (!bg.isConnected) return; bg.remove(); lockScroll(false); };
   bg.addEventListener('click', ev => {
@@ -137,7 +137,7 @@ const routineLabel = r => {
 };
 // 整體縮放（字和版面一起）
 const SCALES = [0.8, 0.85, 0.9, 1, 1.1];
-const scale = () => S.settings.scale || 0.9;
+const scale = () => S.settings.scale || 1;
 // 版面全部用 rem 寫，改 html 的字級就整體縮放
 const applyScale = () => { document.documentElement.style.fontSize = `${16 * scale()}px`; };
 const bigTitle = t => `<div class="title-row"><h1 class="big-title">${t}</h1><span class="ver">v${VERSION}</span></div>`;
@@ -170,13 +170,31 @@ function badge(res) {
   return '';
 }
 
+/** 標籤說明（ⓘ） */
+function openTagInfo() {
+  openSheet(`
+    <div class="sh-head"><span></span><b>標籤是什麼意思</b><button class="link" data-s="close">關閉</button></div>
+    <dl class="taginfo">
+      <dt><span class="tag up">↑ 加重</span></dt>
+      <dd>上一場這個動作的每一組都做到「次數上限」，這場加一格重量、次數從頭再練上去（雙重漸進）。</dd>
+      <dt><span class="tag warn">停滯 N 場</span></dt>
+      <dd>同一個重量一直沒做滿，從總次數最好的那場算起（含那場）已經 N 場沒再進步；3 場以上才標。只是提醒，不會自動改課表；可以考慮減一點重量、換變化式或調組數。</dd>
+      <dt><span class="tag gold">做滿上限</span></dt>
+      <dd>自重動作每組都做到上限了，沒有重量可以加：可以改成負重（點表頭的單位選「負重」）或換比較難的變化式。</dd>
+      <dt><b>再加一格</b></dt>
+      <dd>該加重了，但還不知道這台機器／這支槓一次最少能加多少（最輕的槓片、插銷往下一格）。開始訓練時會問一次，之後自動照這個加。</dd>
+      <dt><b>參考其他課表</b></dt>
+      <dd>這個動作在這個課表還沒做過，目標先照它在其他課表最後一次的紀錄。</dd>
+    </dl>`, { onAct: (a, b, close) => close() });
+}
+
 function targetText(p) {
   const { res, ex } = p;
   if (!res.hasHistory) return '沒有紀錄，第一次自己填';
   const unit = ex.kind === 'bodyweight' ? '' : ` ${ex.unit}`;
   const w = ex.kind === 'bodyweight' ? '自重' : `${ex.kind === 'added' ? '+' : ''}${fmtW(res.nextWeight ?? res.lastTop)}${unit}`;
   const reps = res.targets.every(t => t === res.targets[0]) ? `${res.targets[0]}×${res.targets.length}` : res.targets.join(',');
-  if (res.needsStep) return `${fmtW(res.lastTop)}${unit} ＋ 最小一格 × ${reps}`;
+  if (res.needsStep) return `${fmtW(res.lastTop)}${unit} 再加一格 × ${reps}`;
   return `${w} × ${reps}`;
 }
 
@@ -243,29 +261,37 @@ function renderStart() {
 
 function openPreview(rid) {
   const r = routineById(rid);
-  const routines = S.program.routines;
   const last = lastDateOf(rid, S.sessions);
   const plan = r.items.length ? planFor(rid) : [];
   const nInc = plan.filter(p => p.res.increase).length;
+  const LIB = new Map(LIBRARY.map(L => [normName(L.name), L]));
   openSheet(`
-    <div class="sh-head"><button class="link" data-s="close">關閉</button><b>${esc(r.base)}</b><button class="link" data-s="edit">編輯</button></div>
-    <div class="sh-body">
-      <h2>${esc(routineLabel(r))}</h2>
-      <div class="muted small">第 ${routines.indexOf(r) + 1} 場／${routines.length}${last ? ` · 上次練：${fmtDate(last, false)}，${daysAgo(last)}` : ' · 還沒練過'}${nInc ? ` · <b class="up-text">${nInc} 個動作要加重</b>` : ''}</div>
-      <ul class="plan">
-        ${plan.map(p => `
-          <li>
-            <div class="pname">${nmH(p.ex.name)} ${badge(p.res)}</div>
-            <div class="ptarget">${esc(targetText(p))}</div>
-            ${p.other ? '<div class="muted small">這個課表還沒做過，參考其他課表的紀錄</div>' : ''}
-          </li>`).join('') || '<li class="muted">這個課表還沒有動作，按「編輯」加。</li>'}
-      </ul>
-      ${S.draft ? '<p class="muted small">已經有一場進行中，先完成或放棄才能開始新的。</p>'
-        : `<button class="btn primary big" data-s="start" ${r.items.length ? '' : 'disabled'}>開始訓練</button>`}
-    </div>`, {
-    full: true,
+    <div class="sh-head pv-head"><button class="xbtn" data-s="close" aria-label="關閉">✕</button><b>${esc(r.base)}</b><button class="link" data-s="edit">編輯</button></div>
+    <div class="pv-meta">
+      <span>${last ? `上次 ${daysAgo(last)}` : '還沒練過'}${nInc ? ` · <b class="up-text">${nInc} 個要加重</b>` : ''}</span>
+      <button class="ibtn" data-s="info" aria-label="標籤說明">i</button>
+    </div>
+    <ul class="pv-list">
+      ${plan.map(p => {
+        const part = PARTS[LIB.get(normName(p.ex.name))?.part];
+        return `
+        <li>
+          <span class="pk-av">${esc(p.ex.name[0])}</span>
+          <div class="pv-txt">
+            <b>${p.item.sets} × ${esc(nm(p.ex.name))}</b>
+            <span>${esc(targetText(p))}${part ? ` · ${part}` : ''}</span>
+            ${p.other ? '<span class="pv-note">參考其他課表的紀錄</span>' : ''}
+          </div>
+          <span class="pv-tag">${badge(p.res)}</span>
+        </li>`;
+      }).join('') || '<li class="muted">這個課表還沒有動作，按「編輯」加。</li>'}
+    </ul>
+    ${S.draft ? '<p class="muted small">已經有一場進行中，先完成或放棄才能開始新的。</p>'
+      : `<button class="btn primary big wide" data-s="start" ${r.items.length ? '' : 'disabled'}>開始訓練</button>`}`, {
+    center: true,
     onAct: async (a, b, close) => {
-      if (a === 'close') close();
+      if (a === 'close' || a === 'dismiss') close();
+      else if (a === 'info') openTagInfo();
       else if (a === 'edit') { close(); openRoutineEditor(rid); }
       else if (a === 'start') { close(); await startWorkout(rid); }
     },
@@ -361,7 +387,7 @@ function renderWorkout() {
           <button class="pill" data-act="rest" aria-label="休息時間">⏱ ${fmtRest(restOf(e))}</button>
           <button class="pill" data-act="exmenu" aria-label="動作選單">•••</button>
         </div>
-        ${flag || e.other ? `<div class="ex-sub">${flag}${e.other ? ' <span class="muted small">參考其他課表的紀錄</span>' : ''}</div>` : ''}
+        ${flag || e.other ? `<div class="ex-sub">${e.other ? '<span class="muted small">參考其他課表的紀錄</span>' : '<span></span>'}<span class="ex-tags">${flag}<button class="ibtn" data-act="taginfo" aria-label="標籤說明">i</button></span></div>` : ''}
         ${e.needsStep ? `
           <div class="stepask">
             該加重了，但還不知道這個動作一次最少能加多少 ${e.unit}（最輕的槓片、或機器插銷往下一格）。選了會記住，之後自動照這個加，只問這一次。
@@ -1214,16 +1240,16 @@ function renderSummary(id) {
     </div>
     ${r ? `
     <div class="card">
-      <h3>下次練 ${esc(r.base)}</h3>
+      <div class="sec-row0"><h3>下次練 ${esc(r.base)}</h3><button class="ibtn" data-act="taginfo" aria-label="標籤說明">i</button></div>
       <ul class="plan">
         ${plan.map(p => {
           const { res, ex } = p;
           let line;
           if (res.capped) line = '做滿上限，可以改負重或換較難的變化式';
-          else if (res.needsStep) line = `↑ ${fmtW(res.lastTop)} ${ex.unit} → 加最小一格（下次開始時設定這台的級距）`;
+          else if (res.needsStep) line = `↑ ${fmtW(res.lastTop)} ${ex.unit} 再加一格（這台一格多重還不知道，下次開始時會問一次）`;
           else if (res.increase) line = `↑ ${ex.kind === 'added' ? '+' : ''}${fmtW(res.lastTop)} → ${ex.kind === 'added' ? '+' : ''}${fmtW(res.nextWeight)} ${ex.unit}`;
           else line = targetText(p);
-          return `<li><div class="pname">${nmH(ex.name)} ${badge(res)}</div><div class="ptarget">${esc(line)}</div></li>`;
+          return `<li><div class="pname"><span>${nmH(ex.name)}</span>${badge(res)}</div><div class="ptarget">${esc(line)}</div></li>`;
         }).join('')}
       </ul>
     </div>` : ''}
@@ -1475,6 +1501,7 @@ document.addEventListener('click', async ev => {
   if (act === 'preview') openPreview(b.dataset.rid);
   else if (act === 'redit') openRoutineEditor(b.dataset.rid);
   else if (act === 'radd') openRoutineEditor(null);
+  else if (act === 'taginfo') openTagInfo();
   else if (act === 'unit') openKindSheet(S.draft.exercises[ei].exId, renderWorkout);
   else if (act === 'swdel') { const si = Number(b.closest('.swipe').querySelector('.set').dataset.si); S.draft.exercises[ei].sets.splice(si, 1); saveDraft(); renderWorkout(); }
   else if (act === 'addwarm') {
