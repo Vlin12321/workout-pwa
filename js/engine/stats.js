@@ -92,3 +92,59 @@ export function lastDateOf(routineId, sessions) {
   const d = sessions.filter(s => s.routineId === routineId).map(s => s.start).sort();
   return d.length ? d[d.length - 1] : null;
 }
+
+// ---- 歷程用：逐組 PR 標記（1RM、容量、重量三種）----
+// 1RM、重量和 Strong 在 2026-12-21 那場標的一致；Strong 的「VOL.」沒公開定義、用實際資料也對不上，這裡用整場總容量。
+
+/**
+ * 依時間順序走一遍所有場次，標出破紀錄的組。第一次做的動作不標（匯入的歷史第一場不算 PR）。
+ *   1rm    這組的估計 1RM 超過之前（含同一場前面的組）的最高
+ *   vol    這個動作整場的總容量超過之前任何一場；標在這場的最佳組上
+ *   weight 這組的重量，超過之前「同樣或更多次數」做過的最重（例如以前 85×10、80×12，這次 85×11 就算）
+ *   reps   自重動作：次數超過之前最多
+ * 重量一律換成 kg 比，同一動作換過單位也能比。
+ * @returns Map<sessionId, { count, marks: { [exIndex]: { [setIndex]: string[] } } }>
+ */
+export function prIndex(sessions, exercises) {
+  const best = new Map();   // exId → { e1rm, vol, reps, wAt: Map<次數, 最重 kg> }
+  const out = new Map();
+  const ordered = [...sessions].sort((a, b) => String(a.start).localeCompare(String(b.start)));
+  for (const s of ordered) {
+    const info = { count: 0, marks: {} };
+    const tag = (ei, si, t) => { ((info.marks[ei] ||= {})[si] ||= []).push(t); info.count++; };
+    s.exercises.forEach((e, ei) => {
+      const ex = e.exId && exercises[e.exId];
+      if (!ex || !e.sets.length) return;
+      const seen = best.has(e.exId);
+      const b = best.get(e.exId) || { e1rm: 0, vol: 0, reps: 0, wAt: new Map() };
+      if (ex.kind === 'bodyweight') {
+        e.sets.forEach((st, si) => { if (seen && st.r > b.reps) tag(ei, si, 'reps'); b.reps = Math.max(b.reps, st.r); });
+      } else {
+        const kg = e.sets.map(st => convert(st.w, ex.unit, 'kg'));
+        const total = e.sets.reduce((a, st, si) => a + kg[si] * st.r, 0);
+        const top = e.sets.indexOf(bestSet(e.sets, ex));
+        e.sets.forEach((st, si) => {
+          const w = kg[si], one = e1rm(w, st.r);
+          let atLeast = 0;
+          for (const [r, x] of b.wAt) if (r >= st.r && x > atLeast) atLeast = x;
+          if (seen && one > b.e1rm + 1e-9) tag(ei, si, '1rm');
+          if (seen && si === top && total > b.vol + 1e-9) tag(ei, si, 'vol');
+          if (seen && w > atLeast + 1e-9) tag(ei, si, 'weight');
+          b.e1rm = Math.max(b.e1rm, one);
+          b.wAt.set(st.r, Math.max(b.wAt.get(st.r) || 0, w));
+        });
+        b.vol = Math.max(b.vol, total);
+      }
+      best.set(e.exId, b);
+    });
+    out.set(s.id, info);
+  }
+  return out;
+}
+
+/** 這個動作在這場的最佳組（估計 1RM 最高；自重比次數）。 */
+export function bestSet(sets, ex) {
+  if (!sets.length) return null;
+  const score = s => (ex?.kind === 'bodyweight' ? s.r : e1rm(Number(s.w) || 0, s.r));
+  return sets.reduce((a, s) => (score(s) > score(a) ? s : a));
+}
