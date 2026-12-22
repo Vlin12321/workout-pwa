@@ -3,12 +3,14 @@
 // 雲端結構（一位使用者一份）：
 //   users/{uid}                 { program, settings, appVersion, updatedAt }
 //   users/{uid}/sessions/{id}   一場訓練，欄位跟本機 sessions 一樣（另加 updatedAt）
-//   users/{uid}/reviews/{id}    之後的排程 AI 檢討寫進來（v0.3.1）
+//   users/{uid}/reviews/{id}    電腦端排程的 AI 檢討（tools/ai_review.py 寫；id＝場次 id）。App 只下載，
+//                               存在 kv 'reviews'（不上傳）；加組卡的套用／略過記在 program.aiAdd，跟著 program 上傳
 // 安全規則見 firestore.rules：只有自己的 uid 讀寫得到。電腦上的排程用服務帳戶金鑰讀（不受規則限制）。
 //
 // 上傳佇列存在 kv 'syncQueue'：{ s: { 場次id: 1 上傳｜0 刪除 }, kv: { program: 1, settings: 1 }, full }
 //   full＝整包對一次（第一次同步、換了帳號、從備份還原）：本機全部上傳，雲端多出來的刪掉。
 // Firebase SDK 用到才從 CDN 載（不進 Service Worker 快取）；載不到（離線）就等下次。
+// 唯一的下載是 reviews：開 App、回到前景時抓（最多 5 分鐘一次），抓到就通知畫面（onReviews）。
 
 import { FIREBASE_CONFIG } from './firebase-config.js';
 import { VERSION } from './version.js';
@@ -19,12 +21,15 @@ const BATCH = 400;   // Firestore 一批最多 500 筆寫入
 
 const state = { status: 'idle', uid: null, pending: 0, last: null, error: null };
 const listeners = [];
+const revListeners = [];
+let revAt = 0;
 let fb = null;            // { db, F（firestore 函式）, uid }
 let queue = { s: {}, kv: {}, full: false };
 let loadP = null, flushing = false, again = false, timer = null, starting = null;
 
 export const syncState = () => ({ ...state });
 export const onSyncChange = fn => listeners.push(fn);
+export const onReviews = fn => revListeners.push(fn);
 
 const countPending = q => Object.keys(q.s).length + Object.keys(q.kv).length;
 function emit(patch) {
@@ -84,8 +89,34 @@ export async function initSync() {
   await loadQueue();
   emit({});
   window.addEventListener('online', () => schedule(500));
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && countPending(queue)) flush(); });
-  return flush();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && countPending(queue)) flush();
+    if (document.visibilityState === 'visible') fetchReviews();
+  });
+  await flush();
+  return fetchReviews();
+}
+
+/** 下載 AI 檢討（最近 30 場的）。force＝不管 5 分鐘間隔。失敗不擋 App。 */
+export async function fetchReviews(force = false) {
+  if (!force && Date.now() - revAt < 5 * 60000) return;
+  if (!navigator.onLine) return;
+  revAt = Date.now();
+  try {
+    starting ||= start().finally(() => { starting = null; });
+    const { db, F, uid } = fb || await starting;
+    const snap = await F.getDocs(F.query(F.collection(db, 'users', uid, 'reviews'), F.orderBy('sessionStart', 'desc'), F.limit(30)));
+    const list = [];
+    snap.forEach(d => {
+      const x = d.data();
+      list.push({ ...clean({ ...x, createdAt: null }), id: d.id, createdAt: x.createdAt?.toDate?.().toISOString() || null });
+    });
+    await store.kvSet('reviews', list);
+    for (const f of revListeners) { try { f(list); } catch (e) { console.warn(e); } }
+  } catch (e) {
+    revAt = 0;
+    console.warn('reviews', e);
+  }
 }
 
 /** 立即同步（設定頁按鈕）；force＝整包對一次。 */

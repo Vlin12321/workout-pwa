@@ -87,6 +87,22 @@ export function suggest(item, ex, hist, { bodyweightKg = null } = {}) {
   };
 }
 
+// ---- AI 檢討的加組卡（v0.3.1）----
+// 電腦端排程寫進 Firestore users/{uid}/reviews/{id} 的 addSets[]：{ routineId, ex, add, why }。
+// 套用／略過記在 program.aiAdd[`${reviewId}|${i}`] = 'a'｜'s'（跟著 program 上傳，電腦端也看得到）。
+export const ADD_SET_MAX = 6;   // 加完不超過這個組數
+
+/** 這張加組卡現在能不能套用；不能就回原因（顯示在卡片上，只留「略過」）。 */
+export function addSetBlock(item, add) {
+  if (!item) return '課表裡已經沒有這個動作';
+  if (item.origSets) return '這個動作正在減組（規則建議），先不加';
+  if (item.sets + add > ADD_SET_MAX) return `加完會超過 ${ADD_SET_MAX} 組`;
+  return null;
+}
+
+/** 套用加組：回傳改好的 item（不改原物件）。 */
+export const applyAddSet = (item, add) => ({ ...item, sets: item.sets + add });
+
 /**
  * 套用建議：回傳改好的 item（不改原物件）。
  * toAdded 只回原 item：要改的是動作的記錄方式（App 用 setExKind）。

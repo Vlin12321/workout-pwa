@@ -1,5 +1,8 @@
 # CHANGELOG
 
+## v0.3.1 - 2026-12-22
+電腦端 AI 檢討（練完觸發）：Windows 排程 workout-pwa-ai-review 每 30 分鐘跑 tools/ai_review.py，Firestore 有新的 App 場次才呼叫 headless claude -p（Sonnet、不帶工具），用 tools/review_context.mjs（App 同一套引擎）整理好比對、規則卡、部位組數再交給 Claude；結果寫回 users/{uid}/reviews/{場次id}，並用 tg-notify 推摘要。AI 只補充說明、抓紀錄異常、出加組卡（只限不足的部位，程式再驗一次），不改規則建議卡。claude 登入過期會停下、推一次 TG，重新登入後自動恢復。App 開啟或回到前景時下載檢討：統計頁上方與歷程詳細頁顯示說明＋加組卡（套用／略過，記在 program.aiAdd）。
+
 ## v0.3.0 - 2026-12-22
 雲端同步：開 App 自動用匿名帳號登入 Firebase（專案 workout-pwa-45b12），訓練、課表、設定在每次存檔後背景上傳到 Firestore（users/{uid}/…），沒網路就排隊、連上再傳；第一次（或換帳號、從備份還原）整包對一次。設定頁新增「雲端同步」狀態與「立即同步」。安全規則 firestore.rules（只有自己的 uid 讀寫），用 tools/deploy_rules.py 部署；電腦端用 secrets/ 的服務帳戶金鑰讀（不進 git）。
 

@@ -362,3 +362,12 @@ small.en { display: block; font-size: 0.7812rem; font-weight: 400; color: var(--
 .sync-line { font-weight: 700; margin: 0.25rem 0 0.5rem; }
 .sync-line.ok { color: var(--up); }
 .sync-line.error { color: var(--danger); }
+
+/* AI 檢討（v0.3.1）：加組卡沿用 .sg，左邊改藍色跟規則卡區分 */
+.ai-sum { margin: 0.375rem 0; font-weight: 600; }
+.ai-notes { margin: 0.25rem 0 0.5rem; padding-left: 1.125rem; font-size: 0.9375rem; }
+.ai-notes li { margin: 0.25rem 0; }
+.sg.ai-add { border-left-color: var(--accent); }
+.sg.ai-add.done { opacity: 0.6; }
+.ai-sep { border-top: 1px solid var(--line2); margin: 0.75rem 0; }
+.ai-detail { margin-top: 0.75rem; }
