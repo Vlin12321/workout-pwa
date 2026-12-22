@@ -8,7 +8,7 @@ import { parseStrongCsv, looksLikeStrongCsv } from './engine/csv.js';
 import { nextTarget, historyFor, applyStep } from './engine/progression.js';
 import { volume, prs, durationMin, warmupSets, nextRoutineId, lastDateOf, prIndex, bestSet, e1rm } from './engine/stats.js';
 import { PART_LIST, partSets, roundSessions, roundCount, partStatus } from './engine/parts.js';
-import { compareSets, suggest, applySuggestion, planNext, planChange, markSets, keepIncrease, addSetBlock, applyAddSet } from './engine/review.js';
+import { compareSets, suggest, applySuggestion, planNext, planChange, markSets, keepIncrease, addSetBlock, applyAddSet, cutSetBlock, applyCutSet } from './engine/review.js';
 import { planRestore } from './engine/backup.js';
 import { exerciseIndex, trendOf, lastMonths, niceTicks } from './engine/trend.js';
 import { initSync, syncNow, syncState, onSyncChange, onReviews } from './sync.js';
@@ -303,32 +303,38 @@ async function actSuggestion(rid, exId, act) {
 }
 
 // ---------------- AI 檢討（電腦端排程寫的，v0.3.1） ----------------
-// 只補充說明與加組卡；規則建議卡照舊由規則決定。加組卡的套用／略過記在 program.aiAdd[`${檢討id}|${第幾張}`]＝'a'｜'s'。
+// 只補充說明與加組／減組卡；規則建議卡照舊由規則決定。套用／略過記在 program.aiAdd[`${檢討id}|${key}`]＝'a'｜'s'，
+// key：加組卡是第幾張（0、1），減組卡前面加 c（c0、c1）。
 
 const reviewOf = sid => S.reviews.find(r => r.sessionId === sid);
-const aiState = (rv, i) => S.program.aiAdd?.[`${rv.id}|${i}`];
-const aiPending = rv => (rv.addSets || []).some((a, i) => !aiState(rv, i));
+const aiState = (rv, key) => S.program.aiAdd?.[`${rv.id}|${key}`];
+/** 一則檢討的加組、減組卡，統一成 { key, a, n（組數變化，減組是負的）, block() }。 */
+const aiCards = rv => [
+  ...(rv.addSets || []).map((a, i) => ({ key: String(i), a, n: a.add, block: item => addSetBlock(item, a.add) })),
+  ...(rv.cutSets || []).map((a, i) => ({ key: `c${i}`, a, n: -a.cut, block: item => cutSetBlock(item, a.cut) })),
+];
+const aiPending = rv => aiCards(rv).some(c => !aiState(rv, c.key));
 const exLabel = id => (id && S.program.exercises[id] ? nm(S.program.exercises[id].name) : '');
 
 /** attr：頁面上用 data-act，彈出框裡用 data-s。 */
 function aiReviewHtml(rv, { attr = 'data-act', title = true } = {}) {
   const partLabel = id => PART_LIST.find(p => p.id === id)?.label || id;
-  const adds = (rv.addSets || []).map((a, i) => {
+  const cards = aiCards(rv).map(({ key, a, n, block: check }) => {
     const r = routineById(a.routineId);
     const item = r?.items.find(x => x.ex === a.ex);
-    const st = aiState(rv, i);
-    const block = st ? null : addSetBlock(item, a.add);
+    const st = aiState(rv, key);
+    const block = st ? null : check(item);
     const name = esc(exLabel(a.ex) || a.exName || a.ex);
     const now = item ? item.sets : a.from;
-    const head = `${esc(r?.base || a.routineName || a.routineId)}｜${name}：${st === 'a' ? `已加 ${a.add} 組` : `${now} → ${now + a.add} 組`}`;
+    const head = `${esc(r?.base || a.routineName || a.routineId)}｜${name}：${st === 'a' ? `已${n > 0 ? '加' : '減'} ${Math.abs(n)} 組` : `${now} → ${now + n} 組`}`;
     return `
       <div class="sg ai-add ${st ? 'done' : ''}">
         <div class="sg-title">${head}</div>
-        <div class="sg-body">${esc(partLabel(a.part))}組數不足：${esc(a.why)}${block ? `<br><span class="warn-text">${esc(block)}</span>` : ''}</div>
+        <div class="sg-body">${esc(partLabel(a.part))}組數${n > 0 ? '不足' : '超過上限'}：${esc(a.why)}${block ? `<br><span class="warn-text">${esc(block)}</span>` : ''}</div>
         ${st ? `<div class="muted small">${st === 'a' ? '已套用' : '已略過'}</div>` : `
         <div class="row sg-btns">
-          ${block ? '' : `<button class="btn primary chip" ${attr}="aiapply" data-rv="${esc(rv.id)}" data-i="${i}">套用</button>`}
-          <button class="btn ghost chip" ${attr}="aiskip" data-rv="${esc(rv.id)}" data-i="${i}">略過</button>
+          ${block ? '' : `<button class="btn primary chip" ${attr}="aiapply" data-rv="${esc(rv.id)}" data-i="${key}">套用</button>`}
+          <button class="btn ghost chip" ${attr}="aiskip" data-rv="${esc(rv.id)}" data-i="${key}">略過</button>
         </div>`}
       </div>`;
   }).join('');
@@ -342,10 +348,10 @@ function aiReviewHtml(rv, { attr = 'data-act', title = true } = {}) {
     ${stale ? '<p class="warn-text small">這場在檢討之後改過，下面的內容可能過期。</p>' : ''}
     ${rv.summary ? `<p class="ai-sum">${esc(rv.summary)}</p>` : ''}
     ${notes || anomalies ? `<ul class="ai-notes">${anomalies}${notes}</ul>` : ''}
-    ${adds}`;
+    ${cards}`;
 }
 
-/** 統計頁上方：最新一則檢討，較早但還有加組卡沒處理的也列出來；其他收起來。 */
+/** 統計頁上方：最新一則檢討，較早但還有卡片沒處理的也列出來；其他收起來。 */
 function aiCard() {
   if (!S.reviews.length) return '';
   const [latest, ...older] = S.reviews;
@@ -357,23 +363,24 @@ function aiCard() {
       ${pend.map(r => `<div class="ai-sep"></div>${aiReviewHtml(r)}`).join('')}
       ${rest.length ? `<button class="btn ghost chip" data-act="aiold">${S.aiOld ? '收起' : `較早的檢討 ${rest.length} 則`}</button>
         ${S.aiOld ? rest.map(r => `<div class="ai-sep"></div>${aiReviewHtml(r)}`).join('') : ''}` : ''}
-      <p class="muted small">AI 寫的補充說明（電腦每天 23:50 檢討當天練的，電腦沒開就等下次開機）。加重、減組這些建議卡還是照規則，不受影響。</p>
+      <p class="muted small">AI 寫的補充說明（電腦每天 23:50 檢討當天練的，電腦沒開就等下次開機）。加重、停滯時減組這些建議卡還是照規則，不受影響。</p>
     </div>`;
 }
 
-async function actAi(rvId, i, act) {
+async function actAi(rvId, key, act) {
   const rv = S.reviews.find(r => r.id === rvId);
-  const a = rv?.addSets?.[i];
-  if (!a || aiState(rv, i)) return;
+  const c = rv && aiCards(rv).find(x => x.key === key);
+  if (!c || aiState(rv, key)) return;
+  const { a, n } = c;
   if (act === 'aiapply') {
     const r = routineById(a.routineId);
     const item = r?.items.find(x => x.ex === a.ex);
-    const why = addSetBlock(item, a.add);
+    const why = c.block(item);
     if (why) { toast(why); return; }
-    r.items[r.items.indexOf(item)] = applyAddSet(item, a.add, S.program.exercises[a.ex], historyFor(S.sessions, a.routineId, a.ex));
-    toast(`${r.base} ${exLabel(a.ex)} 改成 ${item.sets + a.add} 組`);
+    r.items[r.items.indexOf(item)] = (n > 0 ? applyAddSet : applyCutSet)(item, Math.abs(n), S.program.exercises[a.ex], historyFor(S.sessions, a.routineId, a.ex));
+    toast(`${r.base} ${exLabel(a.ex)} 改成 ${item.sets + n} 組`);
   } else toast('略過了');
-  (S.program.aiAdd ||= {})[`${rvId}|${i}`] = act === 'aiapply' ? 'a' : 's';
+  (S.program.aiAdd ||= {})[`${rvId}|${key}`] = act === 'aiapply' ? 'a' : 's';
   await saveProgram();
 }
 
@@ -1597,7 +1604,7 @@ function openDetail(id) {
     full: true,
     onAct: async (a, b, close) => {
       if (a === 'close') close();
-      else if (a === 'aiapply' || a === 'aiskip') { await actAi(b.dataset.rv, Number(b.dataset.i), a); close(); openDetail(id); }
+      else if (a === 'aiapply' || a === 'aiskip') { await actAi(b.dataset.rv, b.dataset.i, a); close(); openDetail(id); }
       else if (a === 'edit') openSessionEditor(id, () => { close(); render(); openDetail(id); });
       else if (a === 'del') {
         if (!(await ask('刪除這場紀錄？刪錯的話，下次練完之前可以到設定頁還原「本機快照」。', '刪除', true))) return;
@@ -2150,7 +2157,7 @@ document.addEventListener('click', async ev => {
 
   if (act === 'preview') openPreview(b.dataset.rid);
   else if (act === 'sgapply' || act === 'sgskip') { await actSuggestion(b.dataset.rid, b.dataset.ex, act); render(); }
-  else if (act === 'aiapply' || act === 'aiskip') { await actAi(b.dataset.rv, Number(b.dataset.i), act); render(); }
+  else if (act === 'aiapply' || act === 'aiskip') { await actAi(b.dataset.rv, b.dataset.i, act); render(); }
   else if (act === 'aiold') { S.aiOld = !S.aiOld; renderStats(); }
   else if (act === 'trend') openTrend(b.dataset.key);
   else if (act === 'trold') { S.statOld = !S.statOld; renderStats(); }

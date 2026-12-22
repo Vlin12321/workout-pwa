@@ -39,7 +39,7 @@ js/
     csv.js            Strong「匯出 Strong 資料」CSV 的解析（格式觀察寫在檔頭：沒有單位欄、標記列）
     stats.js          容量、PR（Epley 估計 1RM）、時長、熱身提示、課表輪替；prIndex 逐組 PR 標記（1RM／整場容量／同次數以上最重）
     review.js         每場檢討：compareSets（跟上一場比）、suggest／applySuggestion（建議卡）；planNext（下一場目標＝規則＋減組＋pin，App 與 review_context 都用這個）；keepIncrease（組數變多時保住該加的重量）；課表動作上的 origSets／reducedAt／pin 欄位說明在檔頭
-                      AI 加組卡：addSetBlock（能不能套用）／applyAddSet；app.js 的 aiCard／aiReviewHtml／actAi 畫在統計頁上方與歷程詳細頁
+                      AI 加組卡：addSetBlock（能不能套用）／applyAddSet；減組卡：cutSetBlock／applyCutSet；app.js 的 aiCard／aiReviewHtml／actAi 畫在統計頁上方與歷程詳細頁
     trend.js          動作趨勢：exerciseIndex、trendOf（每場最重組／估計 1RM／最多次數）、niceTicks；畫圖在 app.js openTrend（手刻 SVG、單一 y 軸）
     parts.js          部位組數（動作名稱→部位的規則表、一輪＝每課表各取第 k 場）；tests/parts.test.js 用使用者 10-19 手算表驗證
 firestore.rules       Firestore 安全規則（改完跑 python tools/deploy_rules.py）
@@ -76,7 +76,7 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 - 分享文字只有一份真正的原文（12-20 背 A），其他 16 場是簡寫；分享原文的其他變體（熱身組、自重、英文介面）是推測的格式，**拿到新的原文就補進 fixtures**。
 - 匯入去重以開始時間（到分鐘）判斷；之前貼文字匯入的場次遇到 CSV 會被換成 CSV 版（手動編輯過的 `edited` 場次除外）。改過開始時間的場次再匯入同一份 CSV 會變成兩場（對不上時間）。
 - fixtures 照使用者貼的原樣保留，包含 `../fitness/訓練紀錄.md` 標「待確認」的那兩筆疑似轉貼錯誤。
-- 手機 IndexedDB 是主體；v0.3.0 起自動上傳到 Firestore `users/{uid}/`（program、settings 在 user 文件，sessions 子集合）。只上傳不下載（單一裝置），唯一例外是 `reviews` 子集合（v0.3.1，電腦端寫、App 只讀；加組卡的套用／略過記在 `program.aiAdd[檢討id|第幾張]`＝a／s，跟著 program 上傳）。
+- 手機 IndexedDB 是主體；v0.3.0 起自動上傳到 Firestore `users/{uid}/`（program、settings 在 user 文件，sessions 子集合）。只上傳不下載（單一裝置），唯一例外是 `reviews` 子集合（v0.3.1，電腦端寫、App 只讀；加組卡的套用／略過記在 `program.aiAdd[檢討id|第幾張]`＝a／s、減組卡是 `檢討id|c第幾張`，跟著 program 上傳）。
 - 匿名帳號綁 iPhone 上的 App：刪 App／清 Safari 資料＝新 uid，舊雲端資料接不回（使用者已被告知，備份仍要匯出）。電腦端**只認白名單** `secrets/ai-review/uids.json` 裡的 uid（v0.3.2；匿名登入開放、設定公開，任何人都能建帳號冒充，不可改回「取 updatedAt 最新的」）。
 - 瀏覽器測試會在真專案建匿名帳號：測完用 firebase_admin 刪掉（`db.recursive_delete(users/{uid})`＋`auth.delete_user`），本機還要刪 `firebaseLocalStorageDb` 等 IndexedDB。Python 已裝 firebase-admin。
 
@@ -90,7 +90,7 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 GitHub repo `Vlin12321/workout-pwa`（公開，Pages 免費版需要），Pages 從 main 根目錄出。
 `tests/` 不進 repo（見上）。repo 裡不放任何訓練資料，資料只在手機。
 
-## 目前狀態與待辦（2026-12-22，v0.3.3）
+## 目前狀態與待辦（2026-12-23，v0.3.6）
 
 企劃已同步到 v0.2.7（開頭「目前進度」一節＋「已確認的決定」表）。
 
@@ -104,8 +104,9 @@ GitHub repo `Vlin12321/workout-pwa`（公開，Pages 免費版需要），Pages 
   - **停滯不換變化式**：建議卡只有「減 1 組」；`../fitness/增重計畫.md` 規則 4 與企劃要同步改。
   - 建議卡規則（v0.2.9 已實作；`增重計畫.md` 規則 4、5 與企劃「第二層：每場檢討」已同步；2026-12-22 使用者定案，依據 `docs/research-progression-firebase.md`）：停滯 3 場→減 1 組（每動作最多減 1 次、不低於 2 組）；減組後仍停滯→下一場降約 10%（取可掛重量）、組數恢復再爬；退步 1 場只標記，連續 2 場退步＝停滯；自重做滿→提示改負重（從最小一級）；減組後做滿加重→提示加回那組。
   - 部位組數不足的「加組建議」交給 AI（v0.3.1 的加組卡）。
-  - **規則 vs AI 分工（2026-12-22 使用者定案）**：建議卡（加重／減組／降重的時機與數字）**維持規則決定**，不改成 AI——一致、即時、離線可用、有 33 列試算表把關。AI 檢討只做補充：跨動作／部位的判斷、部位組數不足時建議加在哪個課表哪個動作（可出「加組」卡，一樣套用／略過）、抓紀錄異常（如 4/13 的 34.02 kg）、參考使用者的其他健身紀錄、用文字說明原因。AI 認為某張規則卡這次不適用時只寫說明，**不改、不撤規則卡**，由使用者自己略過。（這個 repo 是公開的：檢討內容與個人紀錄細節不寫進 repo 檔案。）
-  - **AI 檢討（v0.3.1）**：觸發時機 2026-12-22 使用者改成**每天 23:50**（原本是練完 30 分鐘內）。排程 `workout-pwa-ai-review` 23:50 跑 `tools/ai_review.py`，之後到 03:50 每 30 分鐘再看一次（同一天第二場、額度網路出錯補做），電腦沒開就開機後補跑（pythonw、不跳視窗）：只查最近 7 天 `source=='app'` 且沒有 review 的場次，沒有就結束（不花 token、讀取量只有那幾天的場次）；有才整份讀下來、`claude -p --model sonnet --tools "" --system-prompt …`（空暫存資料夾當 cwd，不載 CLAUDE.md／hook）。給 Claude 的背景只有 `../fitness/增重計畫.md` 的「訓練：雙重漸進」一節，含敏感字眼的行整行濾掉（字表在 `secrets/ai-review/sensitive.txt`，**不可寫進程式或文件**：repo 公開；讀不到字表就不送個人背景）（只在 prompt，不進 repo）；找不到那一節就不送。加組卡程式再驗一次：部位要是 low、動作在課表、沒減組、加完 ≤6 組、沒有同一張待處理。
+  - **規則 vs AI 分工（2026-12-22 使用者定案）**：建議卡（加重／減組／降重的時機與數字）**維持規則決定**，不改成 AI——一致、即時、離線可用、有 33 列試算表把關。AI 檢討只做補充：跨動作／部位的判斷、部位組數不足時建議加在哪個課表哪個動作（可出「加組」卡，一樣套用／略過）、參考使用者的其他健身紀錄、用文字說明原因。AI 認為某張規則卡這次不適用時只寫說明，**不改、不撤規則卡**，由使用者自己略過。**紀錄一律當作正確**（v0.3.4，使用者要求）：不抓異常、不請他確認有沒有記錯；v0.3.3 以前的舊檢討還有 `anomalies` 欄位，App 照樣顯示。（這個 repo 是公開的：檢討內容與個人紀錄細節不寫進 repo 檔案。）
+  - **AI 檢討（v0.3.1）**：觸發時機 2026-12-22 使用者改成**每天 23:50**（原本是練完 30 分鐘內）。排程 `workout-pwa-ai-review` 23:50 跑 `tools/ai_review.py`，之後到 03:50 每 30 分鐘再看一次（同一天第二場、額度網路出錯補做），電腦沒開就開機後補跑（pythonw、不跳視窗）：只查最近 7 天 `source=='app'` 且沒有 review 的場次，沒有就結束（不花 token、讀取量只有那幾天的場次）；有才整份讀下來、`claude -p --model sonnet --tools "" --system-prompt …`（空暫存資料夾當 cwd，不載 CLAUDE.md／hook）。給 Claude 的背景只有 `../fitness/增重計畫.md` 的「訓練：雙重漸進」一節，含敏感字眼的行整行濾掉（字表在 `secrets/ai-review/sensitive.txt`，**不可寫進程式或文件**：repo 公開；讀不到字表就不送個人背景）（只在 prompt，不進 repo）；找不到那一節就不送。加組卡程式再驗一次：部位要是 low、`planned`（照現在課表算一輪）加上待處理的加組卡也低於目標（v0.3.6，免得套用後還沒練到又重複建議）、動作在課表、沒減組、加完 ≤6 組、沒有同一張待處理。
+    - 減組卡（v0.3.5，`cutSets`，使用者要求）：部位超過上限時建議固定減 1～2 組。程式再驗：實際組數與 `planned`（照現在課表算一輪）都超過上限、動作直接練那個部位（係數 1）、減完 ≥2 組且沒有部位的 planned 低於目標、沒減組、沒有同動作的待處理卡、28 天內沒被略過。跟規則的減組不同：不記 `origSets`，之後不提示加回來。
     - 登入過期：回覆含 authenticate／OAuth 等 → `secrets/ai-review/state.json` 記 auth_blocked＋推一次 TG（24 小時內不重推），之後排程直接結束；`~/.claude/.credentials.json` 修改時間變了（使用者 /login）就自動恢復，或 `python tools/ai_review.py --resume`。額度／網路／逾時這類暫時性錯誤不計次、拉長間隔一直試（卡超過 6 小時推一次 TG）；其他錯誤滿 3 次推 TG 跳過。
     - 白名單：`--allow <代碼前 8 碼>`、`--disallow`、`--status`。雲端出現不認得的 uid 會推 TG（24 小時最多一則），重裝 App 換 uid 時也是走這條。檢討後又改過的場次，App 標「可能過期」（`sessionEdited`），不重做。
     - 測試：`--dry-run` 印 prompt；`--session ID --uid UID` 強制檢討；`--no-tg`；環境變數 `WORKOUT_REVIEW_CLAUDE` 換成假 claude（假的放 scratchpad，不進 repo）。

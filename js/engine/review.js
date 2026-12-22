@@ -13,6 +13,7 @@
 // 課表動作（item）上的欄位：
 //   origSets   減組前的組數（有＝減過組）
 //   reducedAt  減組時這個課表×動作最後一場的開始時間；停滯只從這之後重新算
+//              （AI 減組卡只記 reducedAt、不記 origSets：那是固定少做，之後不會提示加回來）
 //   pin        { weight, from?, n?, at, why: 'deload'|'restore' }：下一場固定用這個重量，at 之後有這個動作的紀錄就失效
 //              （失效的不刪：那場紀錄被刪掉重來時還要用）。restore＝組數變多但加重照舊（加回一組、AI 加組、手動加組）；
 //              當時不知道級距時 weight 是 null、from 記原重量，等問到級距再算。
@@ -164,10 +165,12 @@ export function suggest(item, ex, hist) {
   };
 }
 
-// ---- AI 檢討的加組卡（v0.3.1）----
+// ---- AI 檢討的加組卡（v0.3.1）、減組卡（v0.3.5）----
 // 電腦端排程寫進 Firestore users/{uid}/reviews/{id} 的 addSets[]：{ routineId, ex, add, why }。
-// 套用／略過記在 program.aiAdd[`${reviewId}|${i}`] = 'a'｜'s'（跟著 program 上傳，電腦端也看得到）。
+// 減組卡是 cutSets[]：{ routineId, ex, cut, why }（部位超過上限時）。
+// 套用／略過記在 program.aiAdd[`${reviewId}|${i}`]（減組卡是 `${reviewId}|c${i}`）= 'a'｜'s'（跟著 program 上傳，電腦端也看得到）。
 export const ADD_SET_MAX = 6;   // 加完不超過這個組數
+export const CUT_SET_MIN = 2;   // 減完不少於這個組數（跟規則減組一樣）
 
 /** 這張加組卡現在能不能套用；不能就回原因（顯示在卡片上，只留「略過」）。 */
 export function addSetBlock(item, add) {
@@ -180,6 +183,25 @@ export function addSetBlock(item, add) {
 /** 套用加組：回傳改好的 item（不改原物件）。給 ex、hist（同課表紀錄）時，正要加重的重量會先固定下來。 */
 export const applyAddSet = (item, add, ex, hist) =>
   markSets(item, keepIncrease(item, { ...item, sets: item.sets + add }, ex, hist), hist?.[hist.length - 1]?.start);
+
+/** 這張減組卡現在能不能套用；不能就回原因。 */
+export function cutSetBlock(item, cut) {
+  if (!item) return '課表裡已經沒有這個動作';
+  if (item.origSets) return '這個動作已經照規則減過組，先不再減';
+  if (item.sets - cut < CUT_SET_MIN) return `減完會少於 ${CUT_SET_MIN} 組`;
+  return null;
+}
+
+/**
+ * 套用減組：回傳改好的 item（不改原物件）。
+ * 原本就做滿、正要加重的照樣加重；沒做滿的記 reducedAt，先用原重量把新的組數做滿一次才加重
+ * （不然少看一組會剛好變成「做滿」）。
+ */
+export function applyCutSet(item, cut, ex, hist) {
+  const next = { ...item, sets: item.sets - cut }, at = hist?.[hist.length - 1]?.start;
+  if (at && !pinActive(item, hist) && !nextTarget(item, ex, hist).full) next.reducedAt = at;
+  return markSets(item, next, at);
+}
 
 /**
  * 套用建議：回傳改好的 item（不改原物件）。

@@ -4,7 +4,7 @@
 //   users/{uid}                 { program, settings, appVersion, updatedAt }
 //   users/{uid}/sessions/{id}   一場訓練，欄位跟本機 sessions 一樣（另加 updatedAt）
 //   users/{uid}/reviews/{id}    電腦端排程的 AI 檢討（tools/ai_review.py 寫；id＝場次 id）。App 只下載，
-//                               存在 kv 'reviews'（不上傳）；加組卡的套用／略過記在 program.aiAdd，跟著 program 上傳
+//                               存在 kv 'reviews'（不上傳）；加組、減組卡的套用／略過記在 program.aiAdd，跟著 program 上傳
 // 安全規則見 firestore.rules：只有自己的 uid 讀寫得到。電腦上的排程用服務帳戶金鑰讀（不受規則限制）。
 //
 // 上傳佇列存在 kv 'syncQueue'：{ s: { 場次id: 1 上傳｜0 刪除 }, kv: { program: 1, settings: 1 }, full }

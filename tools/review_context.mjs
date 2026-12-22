@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { compareSets, suggest, planNext } from '../js/engine/review.js';
 import { historyFor } from '../js/engine/progression.js';
-import { roundSessions, partSets, partStatus, PART_LIST } from '../js/engine/parts.js';
+import { roundSessions, partSets, partsOf, partStatus, PART_LIST } from '../js/engine/parts.js';
 import { zhName } from '../js/names.js';
 
 const fmtW = w => String(Math.round(Number(w) * 100) / 100);
@@ -45,7 +45,7 @@ function cardText(sg, ex) {
 /**
  * @param data      { program, settings, sessions }
  * @param sessionId 要檢討的那場
- * @param recent    同課表往前列幾場（異常判斷用）
+ * @param recent    同課表往前列幾場（給 AI 看前後變化）
  */
 export function buildContext(data, sessionId, { recent = 4 } = {}) {
   const { program } = data;
@@ -91,8 +91,12 @@ export function buildContext(data, sessionId, { recent = 4 } = {}) {
   const ids = program.routines.map(r => r.id);
   const { sessions: round, missing } = roundSessions(upTo, ids, 0);
   const { totals, detail } = partSets(round, e => nameOf(program, e));
+  // planned：照現在的課表練完一輪會是幾組（剛套用過加／減組、還沒練到的也算進去）
+  const planned = partSets(program.routines.map(r => ({
+    exercises: r.items.map(i => ({ exId: i.ex, sets: Array(i.sets).fill(0) })),
+  })), e => program.exercises?.[e.exId]?.name || e.exId).totals;
   const parts = PART_LIST.filter(p => p.target != null).map(p => ({
-    part: p.id, label: p.label, sets: totals[p.id], target: p.target, max: p.max,
+    part: p.id, label: p.label, sets: totals[p.id], planned: planned[p.id], target: p.target, max: p.max,
     status: partStatus(p, totals[p.id]) || 'ok',
     from: detail[p.id].map(d => `${zhName(d.name) || d.name} ${fmtW(d.sets)}`).join('、'),
   }));
@@ -101,6 +105,7 @@ export function buildContext(data, sessionId, { recent = 4 } = {}) {
     id: r.id, name: r.base,
     items: r.items.map(i => ({
       ex: i.ex, name: label(program.exercises?.[i.ex]?.name || i.ex), sets: i.sets, repMax: i.repMax,
+      parts: partsOf(program.exercises?.[i.ex]?.name) || {},
       ...(i.origSets ? { reduced: true } : {}),
     })),
   }));
