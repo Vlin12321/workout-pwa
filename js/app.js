@@ -8,7 +8,7 @@ import { parseStrongCsv, looksLikeStrongCsv } from './engine/csv.js';
 import { nextTarget, historyFor, applyStep } from './engine/progression.js';
 import { volume, prs, durationMin, warmupSets, nextRoutineId, lastDateOf, prIndex, bestSet, e1rm } from './engine/stats.js';
 import { PART_LIST, partSets, roundSessions, roundCount, partStatus } from './engine/parts.js';
-import { compareSets, suggest, applySuggestion, planNext, keepIncrease, addSetBlock, applyAddSet } from './engine/review.js';
+import { compareSets, suggest, applySuggestion, planNext, planChange, markSets, keepIncrease, addSetBlock, applyAddSet } from './engine/review.js';
 import { planRestore } from './engine/backup.js';
 import { exerciseIndex, trendOf, lastMonths, niceTicks } from './engine/trend.js';
 import { initSync, syncNow, syncState, onSyncChange, onReviews } from './sync.js';
@@ -182,7 +182,8 @@ function planItem(routineId, item) {
   const { hist, other } = histOf(routineId, item.ex);
   // 減組、降重再爬、加回一組這些標記是這個課表自己的，參考其他課表的紀錄時不套
   const res = other ? nextTarget({ sets: item.sets, repMax: item.repMax }, ex, hist) : planNext(item, ex, hist);
-  return { item, ex, res, last: hist[hist.length - 1] || null, other };
+  const change = planChange(other ? { sets: item.sets } : item, ex, hist, res);
+  return { item, ex, res, change, last: hist[hist.length - 1] || null, other };
 }
 const planFor = routineId => routineById(routineId).items.map(it => planItem(routineId, it));
 
@@ -201,6 +202,10 @@ function openTagInfo() {
     <dl class="taginfo">
       <dt><span class="tag up">↑ 加重</span></dt>
       <dd>上一場這個動作的每一組都做到「次數上限」，這場加一格重量、次數從頭再練上去（雙重漸進）。</dd>
+      <dt><span class="tag blue">↓ 降重</span></dt>
+      <dd>套用了「降約 10%」的建議。訓練頁會寫出原本和這場的重量，例如 76 → 68.5 kg。</dd>
+      <dt><span class="tag up">＋1 組</span> <span class="tag blue">−1 組</span></dt>
+      <dd>這場的組數跟上次練的時候不一樣，例如（4 → 5）。練過一場之後就不再標。</dd>
       <dt><span class="tag warn">停滯 N 場</span></dt>
       <dd>同一個重量一直沒做滿，從總次數最好的那場算起（含那場）已經 N 場沒再進步；3 場以上才標。完成頁和課表預覽會出建議（先減 1 組；減過還停滯就降約 10% 再爬），按「套用」才會改課表。</dd>
       <dt><span class="tag blue">降重再爬</span></dt>
@@ -507,6 +512,7 @@ function makeDraftEx(routineId, item) {
     lastTop: res.lastTop,
     other: p.other,
     flag: res.pinned === 'deload' ? 'deload' : res.capped ? 'capped' : res.stalled ? `stalled:${res.stallSessions}` : res.increase ? 'up' : '',
+    change: p.change,   // 這場調了什麼：{ w: [原本, 這場]|null, sets: [原本, 這場]|null }
     prev: p.last ? p.last.sets.map(s => ({ w: s.w, r: s.r })) : [],
     sets: res.targets.map(t => ({ w, r: t, target: t, done: false })),
   };
@@ -573,6 +579,29 @@ function setRows(e) {
   });
 }
 
+/** 動作名稱下面的標籤：這場調了重量、組數的話寫出「原本 → 這場」；增加綠色、減少藍色。 */
+function exTags(e) {
+  const c = e.change || {}, out = [];
+  const plus = e.kind === 'added' ? '+' : '';
+  if (c.w) {
+    const up = c.w[1] > c.w[0];
+    out.push(`<span class="tag chg ${up ? 'up' : 'blue'}">${up ? '↑ 加重' : '↓ 降重'} ${plus}${fmtW(c.w[0])} → ${plus}${fmtW(c.w[1])} ${esc(e.unit)}</span>`);
+  } else if (e.flag === 'up') out.push('<span class="tag up">↑ 加重</span>');
+  else if (e.flag === 'deload') out.push('<span class="tag blue">降重再爬</span>');
+  if (c.sets) {
+    const d = c.sets[1] - c.sets[0];
+    out.push(`<span class="tag chg ${d > 0 ? 'up' : 'blue'}">${d > 0 ? '＋' : '−'}${Math.abs(d)} 組（${c.sets[0]} → ${c.sets[1]}）</span>`);
+  }
+  if (e.flag === 'capped') out.push('<span class="tag gold">做滿上限：可改成負重</span>');
+  else if (e.flag?.startsWith('stalled')) out.push(`<span class="tag warn">停滯 ${e.flag.split(':')[1]} 場</span>`);
+  return out.join('');
+}
+/** 重量欄的顏色：正式組、而且還是調整後的那個重量才標。 */
+const wClass = (e, s) => {
+  const c = e.change?.w;
+  return c && isWork(s) && numOf(s.w) === c[1] ? (c[1] > c[0] ? ' chg-up' : ' chg-down') : '';
+};
+
 function renderWorkout() {
   const d = S.draft;
   if (!d) { location.hash = '#/'; return; }
@@ -586,10 +615,7 @@ function renderWorkout() {
     </div>
     ${d.exercises.map((e, ei) => {
       const ex = S.program.exercises[e.exId] || e;
-      const flag = e.flag === 'up' ? '<span class="tag up">↑ 加重</span>'
-        : e.flag === 'deload' ? '<span class="tag blue">降重再爬</span>'
-        : e.flag === 'capped' ? '<span class="tag gold">做滿上限：可改成負重</span>'
-        : e.flag?.startsWith('stalled') ? `<span class="tag warn">停滯 ${e.flag.split(':')[1]} 場</span>` : '';
+      const flag = exTags(e);
       const workW = (e.sets.find(x => !x.t) || e.sets[0])?.w;   // 熱身建議照正式組的重量算
       const wu = warmupSets(workW === '' ? null : Number(workW), ex, e.warmup);
       const prev = e.prev || [];
@@ -621,11 +647,11 @@ function renderWorkout() {
           <div class="set head"><span>訓練組</span><span>上一次</span><button class="unit" data-act="unit" aria-label="換單位或記錄方式">${esc(kindLabel(e))}</button><span>次</span><span>✓</span></div>
           ${setRows(e).map(({ s, si, label, pi }) => `
             <div class="swipe"><button class="swdel" data-act="swdel" tabindex="-1">刪除</button><div class="set ${s.done ? 'done' : ''} ${s.t ? `t-${esc(s.t)}` : ''}" data-si="${si}">
-              <button class="idx" data-act="setmenu" aria-label="第 ${si + 1} 組：類型或刪除">${label}</button>
+              <button class="idx${e.change?.sets && pi >= e.change.sets[0] && pi < e.change.sets[1] ? ' chg-up' : ''}" data-act="setmenu" aria-label="第 ${si + 1} 組：類型或刪除">${label}</button>
               ${prev[pi] ? `<button class="prev" data-act="useprev" data-pi="${pi}" aria-label="帶入上一次">${esc(setLabel(prev[pi], e))}</button>` : '<span class="prev">—</span>'}
               ${e.kind === 'bodyweight'
                 ? '<span class="bw">自重</span>'
-                : `<input class="w" inputmode="decimal" value="${fmtW(s.w)}" aria-label="重量">`}
+                : `<input class="w${wClass(e, s)}" inputmode="decimal" value="${fmtW(s.w)}" aria-label="重量">`}
               <input class="r" inputmode="numeric" value="${esc(s.r)}" aria-label="次數">
               <button class="chk" data-act="check" aria-label="完成這組">✓</button>
             </div></div>`).join('')}
@@ -671,6 +697,7 @@ function tick() {
   bar.classList.toggle('over', left <= 0);
   $('#rest-label').textContent = d.restLabel || '休息';
   $('#rest-time').textContent = left > 0 ? `${Math.floor(left / 60)}:${pad(left % 60)}` : '休息結束';
+  $('#rest-skip').textContent = left > 0 ? '跳過' : '關閉';
 }
 
 let audio = null;
@@ -711,11 +738,13 @@ async function setStep(ei, step) {
   await saveProgram();
   const w = applyStep({ needsStep: true, lastTop: e.lastTop }, step).nextWeight;
   e.needsStep = false;
+  e.change = { ...e.change, w: [e.lastTop, w] };
   for (const s of e.sets) if (!s.done && isWork(s)) s.w = w;
   // 同一場其他課表位置也用這個動作的話一起更新（例如 Leg Extension 在腿 A、腿 B 都有）
   for (const o of S.draft.exercises) {
     if (o !== e && o.exId === e.exId && o.needsStep) {
       o.needsStep = false;
+      o.change = { ...o.change, w: [o.lastTop, applyStep({ needsStep: true, lastTop: o.lastTop }, step).nextWeight] };
       for (const s of o.sets) if (!s.done && isWork(s)) s.w = applyStep({ needsStep: true, lastTop: o.lastTop }, step).nextWeight;
     }
   }
@@ -1083,7 +1112,7 @@ function openRoutineEditor(rid) {
         const id = await pickExercise(a === 'add' ? '新增動作' : '換成哪個動作');
         if (!id) return;
         if (a === 'add') { const it = itemFor(id); w.items.push({ ex: id, sets: it.sets, repMax: it.repMax }); }
-        else { const { origSets, reducedAt, pin, ...rest } = w.items[ii]; w.items[ii] = { ...rest, ex: id }; }
+        else { const { origSets, reducedAt, pin, setsFrom, ...rest } = w.items[ii]; w.items[ii] = { ...rest, ex: id }; }
         redraw();
       } else if (a === 'del') { w.items.splice(ii, 1); redraw(); }
       else if (a === 'unit') openKindSheet(w.items[ii].ex, redraw);
@@ -1110,7 +1139,10 @@ function openRoutineEditor(rid) {
           // 手動加組也一樣：上一場做滿、正要加的重量不能因為組數變多就不見
           const items = w.items.map(it => {
             const old = orig.items.find(o => o.ex === it.ex);
-            return old ? keepIncrease(old, it, P.exercises[it.ex], historyFor(S.sessions, orig.id, it.ex)) : it;
+            if (!old) return it;
+            const h = historyFor(S.sessions, orig.id, it.ex);
+            const kept = keepIncrease(old, it, P.exercises[it.ex], h);
+            return kept.sets === old.sets ? kept : markSets(old, kept, h[h.length - 1]?.start);
           });
           orig.base = w.base; orig.items = items; fixTitleEx(orig);
         }
@@ -1675,6 +1707,7 @@ function openSessionEditor(id, after) {
       let hit = false;
       for (const it of routineById(s.routineId)?.items || []) {
         if (it.reducedAt === s.start) { it.reducedAt = w.start; hit = true; }
+        if (it.setsFrom?.at === s.start) { it.setsFrom = { ...it.setsFrom, at: w.start }; hit = true; }
         if (it.pin?.at === s.start) { it.pin = { ...it.pin, at: w.start }; hit = true; }
       }
       if (hit) await saveProgram();
@@ -2182,7 +2215,7 @@ document.addEventListener('click', async ev => {
   else if (act === 'step-custom') await setStep(ei, numOf(exEl.querySelector('.stepin').value));
   else if (act === 'rest-plus' || act === 'rest-minus') {
     if (S.draft?.restEnd) {
-      S.draft.restEnd += act === 'rest-plus' ? 30000 : -30000;
+      S.draft.restEnd += act === 'rest-plus' ? 5000 : -5000;
       if (S.draft.restEnd > Date.now()) S.draft.restAlerted = false;
       saveDraft(); tick();
     }

@@ -17,6 +17,7 @@
 //              （失效的不刪：那場紀錄被刪掉重來時還要用）。restore＝組數變多但加重照舊（加回一組、AI 加組、手動加組）；
 //              當時不知道級距時 weight 是 null、from 記原重量，等問到級距再算。
 //              restore 的依據是 at 那場用 from 做滿 n 組：那場被刪掉、改成沒做滿、或上限調高，就不再加重
+//   setsFrom   { n, at }：組數是在 at 那場之後改的，原本 n 組。只用來在訓練頁標「幾組 → 幾組」，練過一場就不再標
 
 import { summarize, nextTarget } from './progression.js';
 
@@ -63,6 +64,34 @@ export function pinActive(item, hist) {
   if (!base?.sets?.length) return false;
   const s = summarize(base.sets, p.n);
   return s.top === p.from && s.work.length >= p.n && !s.droppedAfterTop && s.work.every(x => x.r >= item.repMax);
+}
+
+/** 改組數時記下原本幾組。at＝這個課表×動作最後一場的開始時間；沒有紀錄就不用記。改回原本的組數就清掉。 */
+export function markSets(item, next, at) {
+  const { setsFrom, ...rest } = next;
+  if (!at) return rest;
+  const old = item.setsFrom;
+  const n = old && String(old.at) >= String(at) ? old.n : item.sets;   // 還沒練又再改：跟最早那次比
+  return n === next.sets ? rest : { ...rest, setsFrom: { n, at } };
+}
+
+/**
+ * 這場跟上一場比，重量和組數調了什麼（訓練頁的標示用）。
+ * @param res planNext 的結果
+ * @returns {{ w: [number, number]|null, sets: [number, number]|null }} [原本, 這場]；沒變＝null
+ */
+export function planChange(item, ex, hist, res) {
+  const w = ex.kind !== 'bodyweight' && res.lastTop != null && res.nextWeight != null && res.nextWeight !== res.lastTop
+    ? [res.lastTop, res.nextWeight] : null;
+  const fresh = at => !!at && !hist.some(h => String(h.start) > String(at));
+  let n = null;
+  if (hist.length) {
+    if (fresh(item.setsFrom?.at)) n = item.setsFrom.n;
+    // v0.3.2 以前套用的沒有 setsFrom，用減組與加回一組的標記推
+    else if (item.origSets && fresh(item.reducedAt)) n = item.origSets;
+    else if (item.pin?.why === 'restore' && item.pin.n && pinActive(item, hist)) n = item.pin.n;
+  }
+  return { w, sets: n && n !== item.sets ? [n, item.sets] : null };
 }
 
 /** 減過組的話，停滯只看減組之後的場次。 */
@@ -149,7 +178,8 @@ export function addSetBlock(item, add) {
 }
 
 /** 套用加組：回傳改好的 item（不改原物件）。給 ex、hist（同課表紀錄）時，正要加重的重量會先固定下來。 */
-export const applyAddSet = (item, add, ex, hist) => keepIncrease(item, { ...item, sets: item.sets + add }, ex, hist);
+export const applyAddSet = (item, add, ex, hist) =>
+  markSets(item, keepIncrease(item, { ...item, sets: item.sets + add }, ex, hist), hist?.[hist.length - 1]?.start);
 
 /**
  * 套用建議：回傳改好的 item（不改原物件）。
@@ -167,5 +197,5 @@ export function applySuggestion(item, sg) {
     // （級距未知時 weight 是 null：先記原重量，開始訓練問到級距再算）
     it.pin = { weight: sg.weight ?? null, from: sg.top, n: item.sets, at: sg.at, why: 'restore' };
   }
-  return it;
+  return it.sets === item.sets ? it : markSets(item, it, sg.at);
 }

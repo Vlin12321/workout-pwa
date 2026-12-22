@@ -58,9 +58,10 @@ export function cleanProgram(p) {
     if (!isObj(r) || typeof r.id !== 'string' || !r.id || !Array.isArray(r.items)) return null;
     const items = r.items.filter(i => isObj(i) && exercises[i.ex] && count(i.sets, 20) && count(i.repMax, 100))
       .map(i => {
-        const { pin, origSets, ...rest } = i;
+        const { pin, origSets, setsFrom, ...rest } = i;
         const okPin = isObj(pin) && pin.at && (pin.weight == null || Number.isFinite(Number(pin.weight)));
-        return { ...rest, sets: count(i.sets, 20), repMax: count(i.repMax, 100), ...(count(origSets, 20) ? { origSets: count(origSets, 20) } : {}), ...(okPin ? { pin } : {}) };
+        return { ...rest, sets: count(i.sets, 20), repMax: count(i.repMax, 100), ...(count(origSets, 20) ? { origSets: count(origSets, 20) } : {}), ...(okPin ? { pin } : {}),
+          ...(isObj(setsFrom) && count(setsFrom.n, 20) && setsFrom.at ? { setsFrom: { n: count(setsFrom.n, 20), at: String(setsFrom.at) } } : {}) };
       });
     const { titleEx, ...rr } = r;
     const te = Array.isArray(titleEx) ? titleEx.filter(id => items.some(i => i.ex === id)) : [];

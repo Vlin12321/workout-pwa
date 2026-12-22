@@ -1,6 +1,6 @@
 // 離線用：App 自己的檔案一律回快取（健身房訊號不穩），不在背景逐檔更新——下載到一半斷線會變成新舊檔案混用、整頁打不開。
 // 更新只靠換 CACHE 版本號：新版全部下載完才切換。所以每次改版都要跟 js/version.js 一起改，不改手機就收不到新版。
-const CACHE = 'workout-pwa-v0.3.2';
+const CACHE = 'workout-pwa-v0.3.3';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/style.css',
   './js/app.js', './js/version.js', './js/program.js',
