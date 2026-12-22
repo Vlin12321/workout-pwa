@@ -8,6 +8,7 @@ import { parseStrongCsv, looksLikeStrongCsv } from './engine/csv.js';
 import { nextTarget, historyFor, applyStep } from './engine/progression.js';
 import { volume, prs, durationMin, warmupSets, nextRoutineId, lastDateOf, prIndex, bestSet, e1rm } from './engine/stats.js';
 import { PART_LIST, partSets, roundSessions, roundCount, partStatus } from './engine/parts.js';
+import { compareSets, suggest, applySuggestion, pinActive, stallAfterReduce } from './engine/review.js';
 
 // ---------------- 狀態 ----------------
 
@@ -162,11 +163,19 @@ function histOf(routineId, exId) {
 function planItem(routineId, item) {
   const ex = S.program.exercises[item.ex];
   const { hist, other } = histOf(routineId, item.ex);
-  return { item, ex, res: nextTarget(item, ex, hist), last: hist[hist.length - 1] || null, other };
+  let res = nextTarget(item, ex, hist);
+  if (!other) {
+    // 減過組：停滯從減組之後重算（不然剛減完又顯示停滯 N 場）
+    if (item.reducedAt) { const st = stallAfterReduce(item, ex, hist); res = { ...res, stalled: st.stalled, stallSessions: st.stallSessions }; }
+    // 套用過「降重再爬」或「加回一組」：下一場固定用算好的重量
+    if (pinActive(item, hist)) res = { ...res, nextWeight: item.pin.weight, increase: item.pin.why === 'restore', needsStep: false, pinned: item.pin.why };
+  }
+  return { item, ex, res, last: hist[hist.length - 1] || null, other };
 }
 const planFor = routineId => routineById(routineId).items.map(it => planItem(routineId, it));
 
 function badge(res) {
+  if (res.pinned === 'deload') return '<span class="tag blue">降重再爬</span>';
   if (res.capped) return '<span class="tag gold">做滿上限</span>';
   if (res.increase) return '<span class="tag up">↑ 加重</span>';
   if (res.stalled) return `<span class="tag warn">停滯 ${res.stallSessions} 場</span>`;
@@ -181,9 +190,11 @@ function openTagInfo() {
       <dt><span class="tag up">↑ 加重</span></dt>
       <dd>上一場這個動作的每一組都做到「次數上限」，這場加一格重量、次數從頭再練上去（雙重漸進）。</dd>
       <dt><span class="tag warn">停滯 N 場</span></dt>
-      <dd>同一個重量一直沒做滿，從總次數最好的那場算起（含那場）已經 N 場沒再進步；3 場以上才標。只是提醒，不會自動改課表；可以考慮減一點重量、換變化式或調組數。</dd>
+      <dd>同一個重量一直沒做滿，從總次數最好的那場算起（含那場）已經 N 場沒再進步；3 場以上才標。完成頁和課表預覽會出建議（先減 1 組；減過還停滯就降約 10% 再爬），按「套用」才會改課表。</dd>
+      <dt><span class="tag blue">降重再爬</span></dt>
+      <dd>套用了「降約 10%」的建議：這場先用比較輕的重量，做滿就照規則往上加。</dd>
       <dt><span class="tag gold">做滿上限</span></dt>
-      <dd>自重動作每組都做到上限了，沒有重量可以加：可以改成負重（點表頭的單位選「負重」）或換比較難的變化式。</dd>
+      <dd>自重動作每組都做到上限了，沒有重量可以加：建議改成負重（完成頁或課表預覽的建議按「套用」，或點表頭的單位選「負重」）。</dd>
       <dt><b>再加一格</b></dt>
       <dd>該加重了，但還不知道這台機器／這支槓一次最少能加多少（最輕的槓片、插銷往下一格）。開始訓練時會問一次，之後自動照這個加。</dd>
       <dt><b>參考其他課表</b></dt>
@@ -210,6 +221,94 @@ function itemFor(exId) {
   const { hist } = histOf(null, exId);
   const n = hist.length ? hist[hist.length - 1].sets.length : 3;
   return { ex: exId, sets: Math.min(8, Math.max(1, n)), repMax: 12 };
+}
+
+// ---------------- 建議卡（每場檢討） ----------------
+
+/** 這個課表現在有哪些建議（略過的那張，到下次練完前不再出現）。 */
+function suggestionsFor(rid) {
+  const r = routineById(rid);
+  if (!r) return [];
+  const skips = S.program.reviewSkips || {};
+  const out = [];
+  for (const item of r.items) {
+    const ex = S.program.exercises[item.ex];
+    if (!ex) continue;
+    const sg = suggest(item, ex, historyFor(S.sessions, rid, item.ex), { bodyweightKg: S.settings.bodyweightKg });
+    if (!sg) continue;
+    const key = `${rid}|${item.ex}`;
+    if (skips[key] === `${sg.type}@${sg.at}`) continue;
+    out.push({ rid, item, ex, sg, key });
+  }
+  return out;
+}
+
+function sgText({ item, ex, sg }) {
+  const name = esc(nm(ex.name));
+  const W = w => `${ex.kind === 'added' ? '+' : ''}${fmtW(w)} ${ex.unit}`;
+  const why = sg.reason === 'regress' ? '連續 2 場退步' : `同重量 ${sg.sessions} 場沒進步`;
+  if (sg.type === 'dropSet') return { title: `${name}：${why}`, body: `建議組數 ${sg.from} → ${sg.to}，少一組先把次數練滿（增重計畫規則 4）。之後做滿要加重時，會提示把這組加回來。` };
+  if (sg.type === 'deload') return { title: `${name}：減組後還是${sg.reason === 'regress' ? '退步' : '停滯'}`, body: `建議下一場降到 ${W(sg.weight)}（現在 ${W(sg.from)}，約 −10%），組數回到 ${sg.sets} 組，再照規則往上加（NSCA 的減量做法）。` };
+  if (sg.type === 'toAdded') return { title: `${name}：每組都做到 ${item.repMax} 下了`, body: '建議改成負重（夾啞鈴或綁腳踝砝碼），從最小一級開始加。套用後，下次開始訓練會問一格多重。' };
+  return { title: `${name}：做滿了，要加重`, body: `建議把減掉的那組加回來：${sg.from} → ${sg.to} 組${sg.weight != null ? `，下一場 ${W(sg.weight)}` : ''}。` };
+}
+
+/** attr：頁面上用 data-act，彈出框裡用 data-s。 */
+function sgCards(list, attr = 'data-act') {
+  return list.map(x => {
+    const t = sgText(x);
+    return `
+      <div class="sg">
+        <div class="sg-title">${t.title}</div>
+        <div class="sg-body">${t.body}</div>
+        <div class="row sg-btns">
+          <button class="btn primary chip" ${attr}="sgapply" data-rid="${esc(x.rid)}" data-ex="${esc(x.item.ex)}">套用</button>
+          <button class="btn ghost chip" ${attr}="sgskip" data-rid="${esc(x.rid)}" data-ex="${esc(x.item.ex)}">略過</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function actSuggestion(rid, exId, act) {
+  const x = suggestionsFor(rid).find(y => y.item.ex === exId);
+  if (!x) return;
+  if (act === 'sgskip') {
+    (S.program.reviewSkips ||= {})[x.key] = `${x.sg.type}@${x.sg.at}`;
+    await saveProgram();
+    toast('略過了；下次練完會再看一次');
+    return;
+  }
+  if (x.sg.type === 'toAdded') { await setExKind(exId, 'added', x.ex.unit || 'kg'); return; }
+  const r = routineById(rid);
+  r.items[r.items.indexOf(x.item)] = applySuggestion(x.item, x.sg);
+  await saveProgram();
+  toast('課表改好了');
+}
+
+const CMP_TAG = c => ({
+  heavier: '<span class="tag up">↑ 加重</span>',
+  lighter: '<span class="tag">降重</span>',
+  up: `<span class="tag up">進步 +${c.diff} 下</span>`,
+  same: '<span class="tag">持平</span>',
+  down: `<span class="tag warn">退步 ${-c.diff} 下</span>`,
+}[c.status]);
+
+/** 完成頁：這場每個動作跟同課表上一次比（只看前 N 組，N＝課表組數）。 */
+function compareCard(s) {
+  const r = s.routineId && routineById(s.routineId);
+  if (!r) return '';
+  const rows = s.exercises.filter(e => e.exId).map(e => {
+    const ex = exOf(e);
+    const n = r.items.find(i => i.ex === e.exId)?.sets || e.sets.length;
+    let prev = null;
+    for (let i = S.sessions.length - 1; i >= 0 && !prev; i--) {
+      const x = S.sessions[i];
+      if (x.routineId === s.routineId && x.start < s.start) prev = x.exercises.find(y => y.exId === e.exId && y.sets.length) || null;
+    }
+    const head = `<div class="pname"><span>${nmH(ex.name)}</span>${prev ? CMP_TAG(compareSets(prev.sets, e.sets, n)) : '<span class="tag">第一次</span>'}</div>`;
+    return `<li>${head}<div class="ptarget">${prev ? `上次 ${esc(fmtSets(prev.sets.slice(0, n), ex))}<br>` : ''}這次 ${esc(fmtSets(e.sets.slice(0, n), ex))}</div></li>`;
+  }).join('');
+  return rows ? `<div class="card"><h3>跟上次比</h3><ul class="plan">${rows}</ul></div>` : '';
 }
 
 // ---------------- 開始鍛鍊 ----------------
@@ -245,13 +344,14 @@ function renderStart() {
       ${list.map(r => {
         const last = lastOf.get(r.id);
         const nInc = r.items.length ? planFor(r.id).filter(p => p.res.increase).length : 0;
+        const nSg = suggestionsFor(r.id).length;
         return `
         <div class="tcard ${r.id === nextId ? 'next' : ''}" data-act="preview" data-rid="${r.id}">
           <div class="tc-head">
             <div class="tc-title">${esc(r.base)}${r.id === nextId ? '<span class="tag blue">下一場</span>' : ''}</div>
             <button class="link tc-edit" data-act="redit" data-rid="${r.id}">編輯</button>
           </div>
-          <div class="tc-foot">${ICON.clock}${last ? `${fmtDate(last, false)} · ${daysAgo(last)}` : '還沒練過'}${nInc ? `<span class="up-text">${nInc} 項要加重</span>` : ''}</div>
+          <div class="tc-foot">${ICON.clock}${last ? `${fmtDate(last, false)} · ${daysAgo(last)}` : '還沒練過'}${nInc ? `<span class="up-text">${nInc} 項要加重</span>` : ''}${nSg ? `<span class="warn-text">${nSg} 項建議</span>` : ''}</div>
           <ul class="tc-list">${r.items.map(i => `<li>${esc(nm(S.program.exercises[i.ex]?.name || i.ex))}</li>`).join('') || '<li>（還沒有動作）</li>'}</ul>
         </div>`;
       }).join('')}
@@ -274,6 +374,7 @@ function openPreview(rid) {
       <span>${last ? `上次 ${daysAgo(last)}` : '還沒練過'}${nInc ? ` · <b class="up-text">${nInc} 個要加重</b>` : ''}</span>
       <button class="ibtn" data-s="info" aria-label="標籤說明">i</button>
     </div>
+    ${sgCards(suggestionsFor(rid), 'data-s')}
     <ul class="pv-list">
       ${plan.map(p => {
         const part = PARTS[LIB.get(normName(p.ex.name))?.part];
@@ -297,6 +398,7 @@ function openPreview(rid) {
       else if (a === 'info') openTagInfo();
       else if (a === 'edit') { close(); openRoutineEditor(rid); }
       else if (a === 'start') { close(); await startWorkout(rid); }
+      else if (a === 'sgapply' || a === 'sgskip') { await actSuggestion(b.dataset.rid, b.dataset.ex, a); close(); openPreview(rid); }
     },
   });
 }
@@ -317,7 +419,7 @@ function makeDraftEx(routineId, item) {
     needsStep: res.needsStep,
     lastTop: res.lastTop,
     other: p.other,
-    flag: res.capped ? 'capped' : res.stalled ? `stalled:${res.stallSessions}` : res.increase ? 'up' : '',
+    flag: res.pinned === 'deload' ? 'deload' : res.capped ? 'capped' : res.stalled ? `stalled:${res.stallSessions}` : res.increase ? 'up' : '',
     prev: p.last ? p.last.sets.map(s => ({ w: s.w, r: s.r })) : [],
     sets: res.targets.map(t => ({ w, r: t, target: t, done: false })),
   };
@@ -376,7 +478,8 @@ function renderWorkout() {
     ${d.exercises.map((e, ei) => {
       const ex = S.program.exercises[e.exId] || e;
       const flag = e.flag === 'up' ? '<span class="tag up">↑ 加重</span>'
-        : e.flag === 'capped' ? '<span class="tag gold">做滿上限：可改負重或換較難的變化式</span>'
+        : e.flag === 'deload' ? '<span class="tag blue">降重再爬</span>'
+        : e.flag === 'capped' ? '<span class="tag gold">做滿上限：可改成負重</span>'
         : e.flag?.startsWith('stalled') ? `<span class="tag warn">停滯 ${e.flag.split(':')[1]} 場</span>` : '';
       const workW = (e.sets.find(x => !x.t) || e.sets[0])?.w;   // 熱身建議照正式組的重量算
       const wu = warmupSets(workW === '' ? null : Number(workW), ex, e.warmup);
@@ -868,14 +971,14 @@ function openRoutineEditor(rid) {
         const id = await pickExercise(a === 'add' ? '新增動作' : '換成哪個動作');
         if (!id) return;
         if (a === 'add') { const it = itemFor(id); w.items.push({ ex: id, sets: it.sets, repMax: it.repMax }); }
-        else w.items[ii] = { ...w.items[ii], ex: id };
+        else { const { origSets, reducedAt, pin, ...rest } = w.items[ii]; w.items[ii] = { ...rest, ex: id }; }
         redraw();
       } else if (a === 'del') { w.items.splice(ii, 1); redraw(); }
       else if (a === 'unit') openKindSheet(w.items[ii].ex, redraw);
-      else if (a === 'addset') { w.items[ii].sets = Math.min(12, w.items[ii].sets + 1); redraw(); }
+      else if (a === 'addset') { w.items[ii].sets = Math.min(12, w.items[ii].sets + 1); delete w.items[ii].origSets; delete w.items[ii].reducedAt; redraw(); }
       else if (a === 'delset') {
         if (w.items[ii].sets <= 1) { toast('至少一組；不要這個動作就按 ✕'); return; }
-        w.items[ii].sets--; redraw();
+        w.items[ii].sets--; delete w.items[ii].origSets; delete w.items[ii].reducedAt; redraw();
       } else if (a === 'delr') {
         if (!(await ask(`刪除課表「${orig.base}」？過去的紀錄不會刪。`, '刪除', true))) return;
         P.routines.splice(P.routines.indexOf(orig), 1);
@@ -962,7 +1065,8 @@ async function finishWorkout() {
     r.items = d.exercises.map(e => {
       const old = r.items.find(i => i.ex === e.exId);
       const c = e.cfg || old || { sets: e.sets.length, repMax: 12 };
-      return { ex: e.exId, sets: c.sets, repMax: c.repMax, ...((old?.warmup || c.warmup) ? { warmup: old?.warmup || c.warmup } : {}) };
+      const keep = old ? Object.fromEntries(['origSets', 'reducedAt', 'pin'].filter(k => old[k] != null).map(k => [k, old[k]])) : {};
+      return { ex: e.exId, sets: c.sets, repMax: c.repMax, ...keep, ...((old?.warmup || c.warmup) ? { warmup: old?.warmup || c.warmup } : {}) };
     });
     fixTitleEx(r);
     await saveProgram();
@@ -1015,6 +1119,11 @@ async function finishWorkout() {
   };
   await store.putSessions([session]);
   S.sessions.push(session);
+  const rr = session.routineId && routineById(session.routineId);
+  if (rr?.items.some(i => i.pin && session.exercises.some(e => e.exId === i.ex))) {
+    for (const i of rr.items) if (i.pin && session.exercises.some(e => e.exId === i.ex)) delete i.pin;
+    await saveProgram();
+  }
   sortSessions();
   S.prIdx = null;
   S.draft = null;
@@ -1241,6 +1350,8 @@ function renderSummary(id) {
       ${statsRow(s, getPrIdx().get(s.id)?.count || 0)}
       ${detailBody(s)}
     </div>
+    ${compareCard(s)}
+    ${r && suggestionsFor(r.id).length ? `<div class="card"><h3>建議</h3><p class="muted small">按「套用」才會改課表；略過的話，下次練完會再看一次。</p>${sgCards(suggestionsFor(r.id))}</div>` : ''}
     ${r ? `
     <div class="card">
       <div class="sec-row0"><h3>下次練 ${esc(r.base)}</h3><button class="ibtn" data-act="taginfo" aria-label="標籤說明">i</button></div>
@@ -1545,6 +1656,7 @@ document.addEventListener('click', async ev => {
   const ei = exEl ? Number(exEl.dataset.ei) : null;
 
   if (act === 'preview') openPreview(b.dataset.rid);
+  else if (act === 'sgapply' || act === 'sgskip') { await actSuggestion(b.dataset.rid, b.dataset.ex, act); render(); }
   else if (act === 'ptoggle') { const id = b.dataset.pid; S.statOpen.has(id) ? S.statOpen.delete(id) : S.statOpen.add(id); renderStats(); }
   else if (act === 'pround') { S.statRound = Math.max(0, S.statRound + Number(b.dataset.d)); renderStats(); }
   else if (act === 'redit') openRoutineEditor(b.dataset.rid);

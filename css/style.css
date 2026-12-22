@@ -327,3 +327,10 @@ small.en { display: block; font-size: 0.7812rem; font-weight: 400; color: var(--
 .pt-num.low { color: var(--danger); }
 .pt-num.high { color: var(--warn); }
 .pt-detail { font-size: 0.875rem; color: var(--muted); padding: 0 0 0.5rem 4.25rem; }
+
+/* 建議卡 */
+.sg { border: 1px solid var(--line2); border-left: 3px solid var(--warn); border-radius: 0.75rem; padding: 0.625rem 0.75rem; margin: 0.625rem 0; background: var(--raise); }
+.sg-title { font-weight: 700; }
+.sg-body { font-size: 0.9375rem; color: var(--muted); margin: 0.25rem 0 0.5rem; }
+.sg-btns { gap: 0.5rem; }
+.tc-foot .warn-text { margin-left: 0.375rem; padding: 1px 0.4375rem; border-radius: 0.375rem; background: color-mix(in srgb, currentColor 15%, transparent); font-weight: 600; }
