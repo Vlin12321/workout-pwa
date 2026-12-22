@@ -82,6 +82,7 @@ export function warmupSets(workWeight, ex, mode) {
 /** 下一個該練的課表：最後一場的下一個；沒有紀錄就第一個。 */
 /** 下一場＝最久沒練的課表（沒練過的最優先；一樣久照課表順序）。不照固定輪替，因為實際上常常跳著練。 */
 export function nextRoutineId(routines, sessions) {
+  if (!routines.length) return null;
   const last = new Map(routines.map(r => [r.id, '']));
   for (const s of sessions) if (last.has(s.routineId) && String(s.start) > last.get(s.routineId)) last.set(s.routineId, String(s.start));
   return routines.reduce((best, r) => (last.get(r.id) < last.get(best.id) ? r : best), routines[0]).id;

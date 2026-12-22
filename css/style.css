@@ -147,9 +147,10 @@ small.en { display: block; font-size: 12.5px; font-weight: 400; color: var(--mut
 .stepin { width: 70px; padding: 6px; }
 
 .sets { margin-top: 8px; }
-.set { display: grid; grid-template-columns: 30px minmax(0, 1fr) 74px 62px 46px; align-items: center; gap: 8px; padding: 4px 4px; border-radius: 8px; }
+.set { display: grid; grid-template-columns: 44px minmax(0, 1fr) 70px 58px 44px; align-items: center; gap: 8px; padding: 4px 4px; border-radius: 8px; }
 .set.head { font-size: 14px; font-weight: 700; color: var(--text); padding-bottom: 0; }
-.set.head span { text-align: center; }
+.set.head span { text-align: center; white-space: nowrap; }
+.set.head span:first-child { font-size: 13px; }
 .set.head span:nth-child(2) { text-align: left; }
 .set .idx { text-align: center; font-weight: 700; }
 .set .prev { color: var(--muted); font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -233,3 +234,23 @@ small.en { display: block; font-size: 12.5px; font-weight: 400; color: var(--mut
 .azbar { position: fixed; right: 2px; top: 50%; transform: translateY(-40%); display: flex; flex-direction: column; z-index: 3; }
 .azbar button { font: inherit; background: none; border: 0; color: var(--accent); font-size: 12px; font-weight: 700; padding: 1px 4px; cursor: pointer; line-height: 1.25; }
 .pill.timer { font-size: 18px; padding: 4px 10px; }
+
+/* 訓練中：組號、上一次可點 */
+.set button.idx { font: inherit; font-weight: 700; color: var(--text); background: var(--line2); border: 0; border-radius: 7px; padding: 6px 0; cursor: pointer; }
+.set.done button.idx { background: transparent; }
+.set button.prev { font: inherit; font-size: 15px; color: var(--muted); background: none; border: 0; padding: 6px 0; text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set button.prev:active { color: var(--accent); }
+
+/* 拖曳排序 */
+.drag { color: var(--muted); font-size: 22px; line-height: 1; padding: 6px 4px; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.exname { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.ex, .ed-item { transition: transform .15s; }
+.dragging { transition: none !important; position: relative; z-index: 5; background: var(--sheet); box-shadow: 0 6px 18px rgba(0,0,0,.45); border-radius: 10px; }
+.reorder .ex > :not(.ex-head) { display: none; }
+.reorder .ex { padding-top: 6px; padding-bottom: 6px; }
+.reorder .addset, .reorder .pad { display: none; }
+
+/* 課表編輯 */
+.ed-list { margin-top: 8px; }
+.ed-item { display: flex; gap: 6px; align-items: flex-start; border-top: 1px solid var(--line2); padding: 8px 0; }
+.ed-main { flex: 1; min-width: 0; }

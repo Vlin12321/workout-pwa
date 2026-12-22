@@ -27,7 +27,7 @@ js/
   program.js          預設課表（六個、輪替順序）與動作設定（單位、最小級距、自重/負重、休息秒數、匯入別名）
                       只是第一次開 App 的預設值；使用者改過的存在 IndexedDB，不回寫這個檔
   store.js            IndexedDB：kv（program、settings、draft、snapshot）＋ sessions
-  app.js              畫面（版面照 Strong）：開始鍛鍊（課表卡片＋預覽）/ 訓練中 / 完成摘要 / 歷程（卡片＋詳細頁）/ 設定（匯入、課表編輯、備份）
+  app.js              畫面（版面照 Strong）：開始鍛鍊（課表清單＋預覽＋課表編輯 openRoutineEditor）/ 訓練中（拖曳排序 startDrag）/ 完成摘要 / 歷程（卡片＋詳細頁）/ 設定（匯入、動作單位級距休息、語系、備份）
                       動作選單 pickExercise()：可搜尋；Strong 舊紀錄裡沒對到的動作「建立」後會把同名舊紀錄連上（補 exId、重算容量）
   engine/             純函式零 DOM，全部有測試
     progression.js    第一層規則（雙重漸進、停滯標記、級距未知時 needsStep）
