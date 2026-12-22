@@ -8,7 +8,8 @@ import { parseStrongCsv, looksLikeStrongCsv } from './engine/csv.js';
 import { nextTarget, historyFor, applyStep } from './engine/progression.js';
 import { volume, prs, durationMin, warmupSets, nextRoutineId, lastDateOf, prIndex, bestSet, e1rm } from './engine/stats.js';
 import { PART_LIST, partSets, roundSessions, roundCount, partStatus } from './engine/parts.js';
-import { compareSets, suggest, applySuggestion, pinActive, stallAfterReduce, addSetBlock, applyAddSet } from './engine/review.js';
+import { compareSets, suggest, applySuggestion, planNext, keepIncrease, addSetBlock, applyAddSet } from './engine/review.js';
+import { planRestore } from './engine/backup.js';
 import { exerciseIndex, trendOf, lastMonths, niceTicks } from './engine/trend.js';
 import { initSync, syncNow, syncState, onSyncChange, onReviews } from './sync.js';
 
@@ -16,7 +17,7 @@ import { initSync, syncNow, syncState, onSyncChange, onReviews } from './sync.js
 
 const S = {
   program: null,
-  settings: { bodyweightKg: null },
+  settings: {},
   sessions: [],        // 舊→新
   draft: null,         // 進行中的訓練
   importPreview: null,
@@ -37,6 +38,8 @@ const view = () => $('#view');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtW = w => (w == null || w === '' ? '' : String(Math.round(Number(w) * 100) / 100));
 const pad = n => String(n).padStart(2, '0');
+/** 輸入框的字轉數字：逗號小數（62,5）也收；空白或看不懂回 NaN（不能當 0）。 */
+const numOf = v => { const s = String(v ?? '').trim().replace(',', '.'); return s === '' ? NaN : Number(s); };
 const WD = '日一二三四五六';
 
 function localIso(d = new Date()) {
@@ -85,14 +88,17 @@ const PR_LABEL = { '1rm': '1RM', vol: '容量', weight: '重量', reps: '次數'
 
 // ---------------- 底部彈出框 ----------------
 
-/** 開一個底部（或全螢幕）彈出框。框裡的按鈕用 data-s，不用 data-act，免得被全頁的點擊處理接走。 */
-function openSheet(html, { full = false, center = false, onAct } = {}) {
+/**
+ * 開一個底部（或全螢幕）彈出框。框裡的按鈕用 data-s，不用 data-act，免得被全頁的點擊處理接走。
+ * keep＝點框外不關（編輯畫面用：誤觸上緣會把還沒存的修改全部丟掉）。
+ */
+function openSheet(html, { full = false, center = false, keep = false, onAct } = {}) {
   const bg = document.createElement('div');
   bg.className = 'sheet-bg' + (full ? ' full' : '') + (center ? ' mid' : '');
   bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
   const close = () => { if (!bg.isConnected) return; bg.remove(); lockScroll(false); };
   bg.addEventListener('click', ev => {
-    if (ev.target === bg) { close(); onAct?.('dismiss', null, close); return; }
+    if (ev.target === bg) { if (!keep) { close(); onAct?.('dismiss', null, close); } return; }
     const b = ev.target.closest('[data-s]');
     if (b) onAct?.(b.dataset.s, b, close);
   });
@@ -119,13 +125,17 @@ function ask(message, okLabel = '確定', danger = false) {
   });
 }
 
-function toast(msg) {
+function toast(msg, ms = 2600) {
   const t = $('#toast');
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => t.classList.remove('show'), 2600);
+  toast.t = setTimeout(() => t.classList.remove('show'), ms);
 }
+
+// 資料庫寫不進去時一定要讓人知道（store.js 已經重開連線試過一次）；沒有別人接的錯誤都會到這裡
+const storageFail = () => toast('⚠ 沒有存進手機。先不要關 App；一直出現的話，關掉重開再確認紀錄。', 8000);
+window.addEventListener('unhandledrejection', ev => { if (ev.reason?.name === 'StorageError') storageFail(); });
 
 const routineById = id => S.program.routines.find(r => r.id === id);
 const sortSessions = () => S.sessions.sort((a, b) => String(a.start).localeCompare(String(b.start)));
@@ -170,13 +180,8 @@ function histOf(routineId, exId) {
 function planItem(routineId, item) {
   const ex = S.program.exercises[item.ex];
   const { hist, other } = histOf(routineId, item.ex);
-  let res = nextTarget(item, ex, hist);
-  if (!other) {
-    // 減過組：停滯從減組之後重算（不然剛減完又顯示停滯 N 場）
-    if (item.reducedAt) { const st = stallAfterReduce(item, ex, hist); res = { ...res, stalled: st.stalled, stallSessions: st.stallSessions }; }
-    // 套用過「降重再爬」或「加回一組」：下一場固定用算好的重量
-    if (pinActive(item, hist)) res = { ...res, nextWeight: item.pin.weight, increase: item.pin.why === 'restore', needsStep: false, pinned: item.pin.why };
-  }
+  // 減組、降重再爬、加回一組這些標記是這個課表自己的，參考其他課表的紀錄時不套
+  const res = other ? nextTarget({ sets: item.sets, repMax: item.repMax }, ex, hist) : planNext(item, ex, hist);
   return { item, ex, res, last: hist[hist.length - 1] || null, other };
 }
 const planFor = routineId => routineById(routineId).items.map(it => planItem(routineId, it));
@@ -241,7 +246,7 @@ function suggestionsFor(rid) {
   for (const item of r.items) {
     const ex = S.program.exercises[item.ex];
     if (!ex) continue;
-    const sg = suggest(item, ex, historyFor(S.sessions, rid, item.ex), { bodyweightKg: S.settings.bodyweightKg });
+    const sg = suggest(item, ex, historyFor(S.sessions, rid, item.ex));
     if (!sg) continue;
     const key = `${rid}|${item.ex}`;
     if (skips[key] === `${sg.type}@${sg.at}`) continue;
@@ -323,9 +328,13 @@ function aiReviewHtml(rv, { attr = 'data-act', title = true } = {}) {
       </div>`;
   }).join('');
   const notes = (rv.notes || []).map(n => `<li>${n.ex && exLabel(n.ex) ? `<b>${esc(exLabel(n.ex))}</b>：` : ''}${esc(n.text)}</li>`).join('');
+  // 檢討之後又改過那場紀錄：內容可能對不上了（不重做檢討，只標示）
+  const src = S.sessions.find(x => x.id === rv.sessionId);
+  const stale = src && 'sessionEdited' in rv && (src.edited || null) !== (rv.sessionEdited || null);
   const anomalies = (rv.anomalies || []).map(n => `<li class="warn-text">⚠ ${n.ex && exLabel(n.ex) ? `${esc(exLabel(n.ex))}：` : ''}${esc(n.text)}</li>`).join('');
   return `
     ${title ? `<div class="sec-row0"><h3>AI 檢討</h3><span class="muted small">${esc(rv.routineName || '')} · ${rv.sessionStart ? md(rv.sessionStart) : ''}</span></div>` : '<h3>AI 檢討</h3>'}
+    ${stale ? '<p class="warn-text small">這場在檢討之後改過，下面的內容可能過期。</p>' : ''}
     ${rv.summary ? `<p class="ai-sum">${esc(rv.summary)}</p>` : ''}
     ${notes || anomalies ? `<ul class="ai-notes">${anomalies}${notes}</ul>` : ''}
     ${adds}`;
@@ -343,7 +352,7 @@ function aiCard() {
       ${pend.map(r => `<div class="ai-sep"></div>${aiReviewHtml(r)}`).join('')}
       ${rest.length ? `<button class="btn ghost chip" data-act="aiold">${S.aiOld ? '收起' : `較早的檢討 ${rest.length} 則`}</button>
         ${S.aiOld ? rest.map(r => `<div class="ai-sep"></div>${aiReviewHtml(r)}`).join('') : ''}` : ''}
-      <p class="muted small">AI 寫的補充說明（練完後電腦上的排程產生）。加重、減組這些建議卡還是照規則，不受影響。</p>
+      <p class="muted small">AI 寫的補充說明（電腦每天 23:50 檢討當天練的，電腦沒開就等下次開機）。加重、減組這些建議卡還是照規則，不受影響。</p>
     </div>`;
 }
 
@@ -356,7 +365,7 @@ async function actAi(rvId, i, act) {
     const item = r?.items.find(x => x.ex === a.ex);
     const why = addSetBlock(item, a.add);
     if (why) { toast(why); return; }
-    r.items[r.items.indexOf(item)] = applyAddSet(item, a.add);
+    r.items[r.items.indexOf(item)] = applyAddSet(item, a.add, S.program.exercises[a.ex], historyFor(S.sessions, a.routineId, a.ex));
     toast(`${r.base} ${exLabel(a.ex)} 改成 ${item.sets + a.add} 組`);
   } else toast('略過了');
   (S.program.aiAdd ||= {})[`${rvId}|${i}`] = act === 'aiapply' ? 'a' : 's';
@@ -424,10 +433,10 @@ function renderStart() {
         const nInc = r.items.length ? planFor(r.id).filter(p => p.res.increase).length : 0;
         const nSg = suggestionsFor(r.id).length;
         return `
-        <div class="tcard ${r.id === nextId ? 'next' : ''}" data-act="preview" data-rid="${r.id}">
+        <div class="tcard ${r.id === nextId ? 'next' : ''}" data-act="preview" data-rid="${esc(r.id)}">
           <div class="tc-head">
             <div class="tc-title">${esc(r.base)}${r.id === nextId ? '<span class="tag blue">下一場</span>' : ''}</div>
-            <button class="link tc-edit" data-act="redit" data-rid="${r.id}">編輯</button>
+            <button class="link tc-edit" data-act="redit" data-rid="${esc(r.id)}">編輯</button>
           </div>
           <div class="tc-foot">${ICON.clock}${last ? `${fmtDate(last, false)} · ${daysAgo(last)}` : '還沒練過'}${nInc ? `<span class="up-text">${nInc} 項要加重</span>` : ''}${nSg ? `<span class="warn-text">${nSg} 項建議</span>` : ''}</div>
           <ul class="tc-list">${r.items.map(i => `<li>${esc(nm(S.program.exercises[i.ex]?.name || i.ex))}</li>`).join('') || '<li>（還沒有動作）</li>'}</ul>
@@ -524,9 +533,31 @@ async function startWorkout(rid) {
 }
 
 let saveTimer = null;
+/** 進行中的訓練立刻寫進手機；寫不進去就提示並隔幾秒再試。 */
+function saveDraftNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  return store.kvSet('draft', S.draft).catch(e => {
+    console.warn('draft', e);
+    storageFail();
+    saveTimer ||= setTimeout(saveDraftNow, 4000);
+  });
+}
+/** 打字時用：停 0.3 秒再寫。打勾、切到背景用 saveDraftNow。 */
 function saveDraft() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => store.kvSet('draft', S.draft), 300);
+  saveTimer = setTimeout(saveDraftNow, 300);
+}
+
+const isWork = s => s.t !== 'w' && s.t !== 'd';
+/** 這組能不能算完成；不行就回原因。空白不能當 0 存進去：下一場的重量會跟著算錯。 */
+function badSet(e, s) {
+  const r = numOf(s.r), w = numOf(s.w);
+  if (!(Number.isInteger(r) && r > 0)) return '次數還沒填好';
+  if (e.kind === 'bodyweight') return null;
+  if (!(w >= 0)) return '重量還沒填好';
+  if (w === 0 && e.kind !== 'added') return '重量是 0；沒有掛重量的動作，點表頭的單位改成「自重」';
+  return null;
 }
 
 const STEP_CHOICES = { kg: [1, 1.25, 2.5, 5], lb: [2.5, 5, 10] };
@@ -574,7 +605,7 @@ function renderWorkout() {
         ${flag || e.other ? `<div class="ex-sub">${e.other ? '<span class="muted small">參考其他課表的紀錄</span>' : '<span></span>'}<span class="ex-tags">${flag}<button class="ibtn" data-act="taginfo" aria-label="標籤說明">i</button></span></div>` : ''}
         ${e.needsStep ? `
           <div class="stepask">
-            該加重了，但還不知道這個動作一次最少能加多少 ${e.unit}（最輕的槓片、或機器插銷往下一格）。選了會記住，之後自動照這個加，只問這一次。
+            該加重了，但還不知道這個動作一次最少能加多少 ${esc(e.unit)}（最輕的槓片、或機器插銷往下一格）。選了會記住，之後自動照這個加，只問這一次。
             <div class="row">
               ${(STEP_CHOICES[e.unit] || STEP_CHOICES.kg).map(s => `<button class="btn chip" data-act="step" data-step="${s}">${s}</button>`).join('')}
               <input class="stepin" inputmode="decimal" placeholder="其他">
@@ -587,15 +618,15 @@ function renderWorkout() {
             ${e.sets.some(x => x.t === 'w') ? '' : '<button class="btn chip" data-act="addwarm">加入</button>'}
           </div>` : ''}
         <div class="sets">
-          <div class="set head"><span>訓練組</span><span>上一次</span><button class="unit" data-act="unit" aria-label="換單位或記錄方式">${kindLabel(e)}</button><span>次</span><span>✓</span></div>
+          <div class="set head"><span>訓練組</span><span>上一次</span><button class="unit" data-act="unit" aria-label="換單位或記錄方式">${esc(kindLabel(e))}</button><span>次</span><span>✓</span></div>
           ${setRows(e).map(({ s, si, label, pi }) => `
-            <div class="swipe"><button class="swdel" data-act="swdel" tabindex="-1">刪除</button><div class="set ${s.done ? 'done' : ''} ${s.t ? `t-${s.t}` : ''}" data-si="${si}">
+            <div class="swipe"><button class="swdel" data-act="swdel" tabindex="-1">刪除</button><div class="set ${s.done ? 'done' : ''} ${s.t ? `t-${esc(s.t)}` : ''}" data-si="${si}">
               <button class="idx" data-act="setmenu" aria-label="第 ${si + 1} 組：類型或刪除">${label}</button>
               ${prev[pi] ? `<button class="prev" data-act="useprev" data-pi="${pi}" aria-label="帶入上一次">${esc(setLabel(prev[pi], e))}</button>` : '<span class="prev">—</span>'}
               ${e.kind === 'bodyweight'
                 ? '<span class="bw">自重</span>'
                 : `<input class="w" inputmode="decimal" value="${fmtW(s.w)}" aria-label="重量">`}
-              <input class="r" inputmode="numeric" value="${s.r ?? ''}" aria-label="次數">
+              <input class="r" inputmode="numeric" value="${esc(s.r)}" aria-label="次數">
               <button class="chk" data-act="check" aria-label="完成這組">✓</button>
             </div></div>`).join('')}
         </div>
@@ -626,22 +657,26 @@ function tick() {
     el.textContent = `${Math.floor(sec / 3600) ? Math.floor(sec / 3600) + ':' + pad(Math.floor(sec / 60) % 60) : Math.floor(sec / 60)}:${pad(sec % 60)}`;
   }
   const bar = $('#rest');
-  if (!d || !d.restEnd || location.hash !== '#/workout') { bar.classList.remove('show'); return; }
+  if (!d || !d.restEnd) { bar.classList.remove('show'); return; }
   const left = Math.ceil((d.restEnd - Date.now()) / 1000);
-  bar.classList.add('show');
-  bar.classList.toggle('over', left <= 0);
-  $('#rest-label').textContent = d.restLabel || '休息';
-  $('#rest-time').textContent = left > 0 ? `${Math.floor(left / 60)}:${pad(left % 60)}` : '休息結束';
+  // 提醒不看現在在哪一頁：休息時去看歷程也要響
   if (left <= 0 && !d.restAlerted) {
     d.restAlerted = true;
     saveDraft();
     beep();
+    if (location.hash !== '#/workout') toast(`${d.restLabel || '休息'}結束`);
   }
+  if (location.hash !== '#/workout') { bar.classList.remove('show'); return; }
+  bar.classList.add('show');
+  bar.classList.toggle('over', left <= 0);
+  $('#rest-label').textContent = d.restLabel || '休息';
+  $('#rest-time').textContent = left > 0 ? `${Math.floor(left / 60)}:${pad(left % 60)}` : '休息結束';
 }
 
 let audio = null;
+/** 在點擊裡呼叫。iPhone 切到別的 App 再回來，音效會被暫停，要在下一次點擊時恢復。 */
 function unlockAudio() {
-  if (audio) return;
+  if (audio) { if (audio.state !== 'running') audio.resume?.().catch(() => {}); return; }
   try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch { audio = null; }
 }
 function beep() {
@@ -676,12 +711,12 @@ async function setStep(ei, step) {
   await saveProgram();
   const w = applyStep({ needsStep: true, lastTop: e.lastTop }, step).nextWeight;
   e.needsStep = false;
-  for (const s of e.sets) if (!s.done) s.w = w;
+  for (const s of e.sets) if (!s.done && isWork(s)) s.w = w;
   // 同一場其他課表位置也用這個動作的話一起更新（例如 Leg Extension 在腿 A、腿 B 都有）
   for (const o of S.draft.exercises) {
     if (o !== e && o.exId === e.exId && o.needsStep) {
       o.needsStep = false;
-      for (const s of o.sets) if (!s.done) s.w = applyStep({ needsStep: true, lastTop: o.lastTop }, step).nextWeight;
+      for (const s of o.sets) if (!s.done && isWork(s)) s.w = applyStep({ needsStep: true, lastTop: o.lastTop }, step).nextWeight;
     }
   }
   saveDraft();
@@ -707,7 +742,7 @@ function openRestSheet(ei) {
     onAct: async (a, b, close) => {
       let sec;
       if (a === 'set') sec = Number(b.dataset.sec);
-      else if (a === 'custom') sec = Math.round(Number(b.closest('.sheet').querySelector('.restin').value));
+      else if (a === 'custom') sec = Math.round(numOf(b.closest('.sheet').querySelector('.restin').value));   // 空白不是 0（0＝不計時）
       else return;
       if (!(sec >= 0) || sec > 1800) { toast('秒數要在 0～1800'); return; }
       close();
@@ -852,7 +887,7 @@ async function setExKind(exId, kind, unit) {
   for (const s of S.sessions) {
     let hit = false;
     for (const x of s.exercises) if (x.exId === exId) { x.unit = unit; hit = true; }
-    if (hit) { const v = volume(s, S.program.exercises, S.settings.bodyweightKg); s.stats = { ...(s.stats || {}), volumeKg: v.kg, volumePartial: v.partial }; changed.push(s); }
+    if (hit) { const v = volume(s, S.program.exercises); s.stats = { ...(s.stats || {}), volumeKg: v.kg, volumePartial: v.partial }; changed.push(s); }
   }
   if (changed.length) await store.putSessions(changed);
   S.prIdx = null;
@@ -1007,13 +1042,13 @@ function openRoutineEditor(rid) {
           <button class="pill danger" data-s="del" aria-label="移除動作">✕</button>
         </div>
         <div class="sets">
-          <div class="set head ed"><span>訓練組</span><span>上一次</span><button class="unit" data-s="unit" aria-label="換單位或記錄方式">${kindLabel(ex)}</button><span>次</span></div>
+          <div class="set head ed"><span>訓練組</span><span>上一次</span><button class="unit" data-s="unit" aria-label="換單位或記錄方式">${esc(kindLabel(ex))}</button><span>次</span></div>
           ${Array.from({ length: it.sets }, (_, si) => `
             <div class="set ed" data-si="${si}">
               <button class="idx" data-s="delset" aria-label="刪除第 ${si + 1} 組">${si + 1}</button>
               <span class="prev">${prev[si] ? esc(setLabel(prev[si], ex)) : '—'}</span>
               <span class="autow">${esc(nw)}</span>
-              <input class="r" data-k="repMax" inputmode="numeric" value="${it.repMax}" aria-label="次數上限">
+              <input class="r" data-k="repMax" inputmode="numeric" value="${esc(it.repMax)}" aria-label="次數上限">
             </div>`).join('')}
         </div>
         <button class="btn addset" data-s="addset">＋ 新增組</button>
@@ -1038,9 +1073,8 @@ function openRoutineEditor(rid) {
   sheet = openSheet(`
     <div class="sh-head"><button class="link" data-s="cancel">取消</button><b>${orig ? '編輯課表' : '新增課表'}</b><button class="link" data-s="save">儲存</button></div>
     <div class="sh-body">${body()}</div>`, {
-    full: true,
+    full: true, keep: true,
     onAct: async (a, b, close) => {
-      if (a === 'dismiss') return;
       readInputs();
       const blk = b?.closest('.ed-ex');
       const ii = blk ? Number(blk.dataset.ii) : null;
@@ -1072,7 +1106,14 @@ function openRoutineEditor(rid) {
           w.base = nmT;
         }
         if (P.routines.some(r => r !== orig && r.base === w.base)) { toast('已經有同名的課表'); return; }
-        if (orig) { orig.base = w.base; orig.items = w.items; fixTitleEx(orig); }
+        if (orig) {
+          // 手動加組也一樣：上一場做滿、正要加的重量不能因為組數變多就不見
+          const items = w.items.map(it => {
+            const old = orig.items.find(o => o.ex === it.ex);
+            return old ? keepIncrease(old, it, P.exercises[it.ex], historyFor(S.sessions, orig.id, it.ex)) : it;
+          });
+          orig.base = w.base; orig.items = items; fixTitleEx(orig);
+        }
         else P.routines.push({ id: `r${Date.now().toString(36)}`, base: w.base, mainCount: 1, items: w.items });
         await saveProgram();
         close(); render();
@@ -1110,7 +1151,7 @@ function promptText(message, value = '', okLabel = '好') {
       </div>`, {
       onAct: (a, b, close) => {
         const v = sh.el.querySelector('.ptext').value.trim();
-        if (a === 'yes' && !v) { toast('要填名稱'); return; }
+        if (a === 'yes' && !v) { toast('還沒填'); return; }
         close(); resolve(a === 'yes' ? v : null);
       },
     });
@@ -1126,12 +1167,27 @@ async function addExerciseToDraft() {
   window.scrollTo(0, document.body.scrollHeight);
 }
 
+let finishing = false;
 async function finishWorkout() {
+  if (finishing || !S.draft) return;   // 連點兩下不要存兩次
+  finishing = true;
+  try { await finishDraft(); } finally { finishing = false; }
+}
+
+async function finishDraft() {
   const d = S.draft;
   const undone = d.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
   const doneCount = d.exercises.reduce((a, e) => a + e.sets.filter(s => s.done).length, 0);
   if (!doneCount) {
     if (await ask('一組都還沒打勾。要放棄這場嗎？', '放棄這場', true)) await discardDraft();
+    return;
+  }
+  // 打勾之後又把重量或次數清掉的
+  for (const [ei, e] of d.exercises.entries()) {
+    const bad = e.sets.find(s => s.done && badSet(e, s));
+    if (!bad) continue;
+    toast(`${nm(e.name)}：有打勾的組${badSet(e, bad)}`, 5000);
+    view().querySelectorAll('.ex')[ei]?.scrollIntoView({ block: 'center' });
     return;
   }
   if (undone && !(await ask(`還有 ${undone} 組沒打勾，沒打勾的不會存。確定完成？`, '完成'))) return;
@@ -1141,10 +1197,11 @@ async function finishWorkout() {
   if (r && d.exercises.map(e => e.exId).join() !== r.items.map(i => i.ex).join()
       && await ask('這次的動作和課表不一樣（換過、加過或刪過）。要把課表也改成這樣嗎？', '更新課表')) {
     r.items = d.exercises.map(e => {
+      // 本來就在課表裡的照課表現在的設定（訓練中途可能套用過建議或編輯過），不要用開練當時的舊組數蓋掉
       const old = r.items.find(i => i.ex === e.exId);
-      const c = e.cfg || old || { sets: e.sets.length, repMax: 12 };
-      const keep = old ? Object.fromEntries(['origSets', 'reducedAt', 'pin'].filter(k => old[k] != null).map(k => [k, old[k]])) : {};
-      return { ex: e.exId, sets: c.sets, repMax: c.repMax, ...keep, ...((old?.warmup || c.warmup) ? { warmup: old?.warmup || c.warmup } : {}) };
+      if (old) return { ...old };
+      const c = e.cfg || { sets: e.sets.length, repMax: 12 };
+      return { ex: e.exId, sets: c.sets, repMax: c.repMax, ...(c.warmup ? { warmup: c.warmup } : {}) };
     });
     fixTitleEx(r);
     await saveProgram();
@@ -1163,10 +1220,15 @@ async function finishWorkout() {
         id: `r${Date.now().toString(36)}`, base, mainCount: 1,
         items: d.exercises.filter(e => e.exId && e.sets.some(s => s.done && s.t !== 'w' && s.t !== 'd')).map(e => {
           const done = e.sets.filter(s => s.done && s.t !== 'w' && s.t !== 'd');
-          return { ex: e.exId, sets: Math.max(1, done.length), repMax: Math.max(...done.map(s => Number(s.r) || 0)) || 12 };
+          return { ex: e.exId, sets: Math.max(1, done.length), repMax: Math.max(...done.map(s => numOf(s.r) || 0)) || 12 };
         }),
       };
-      if (newR.items.length) { P.routines.push(newR); await saveProgram(); } else newR = null;
+      if (newR.items.length) {
+        P.routines.push(newR);
+        await saveProgram();
+        d.routineId = newR.id;   // 後面存檔失敗、再按一次完成時，這場還是算這個課表的
+        saveDraft();
+      } else newR = null;
     }
   }
 
@@ -1181,7 +1243,7 @@ async function finishWorkout() {
     exercises: d.exercises
       .map(e => {
         const done = e.sets.filter(s => s.done);
-        const pack = s => ({ w: Number(s.w) || 0, r: Number(s.r) || 0, ...(s.t ? { t: s.t } : {}) });
+        const pack = s => ({ w: numOf(s.w) || 0, r: numOf(s.r) || 0, ...(s.t ? { t: s.t } : {}) });
         // 熱身、遞減組另外存在 extra：加重判斷、容量、PR 只看 sets（跟匯入 Strong CSV 略過這兩種一致）
         const extra = done.filter(s => s.t === 'w' || s.t === 'd').map(pack);
         return { exId: e.exId, name: e.name, unit: e.unit, sets: done.filter(s => s.t !== 'w' && s.t !== 'd').map(pack), ...(extra.length ? { extra } : {}) };
@@ -1189,24 +1251,21 @@ async function finishWorkout() {
       .filter(e => e.sets.length),   // 只有熱身組的動作不存（加重判斷需要正式組）
   };
   const before = S.sessions.filter(s => s.start < session.start);
-  const v = volume(session, S.program.exercises, S.settings.bodyweightKg);
+  const v = volume(session, S.program.exercises);
   session.stats = {
     durationMin: Math.max(1, Math.round((Date.now() - d.startMs) / 60000)),
     volumeKg: v.kg, volumePartial: v.partial,
-    prs: prs(session, before, S.program.exercises, S.settings.bodyweightKg),
+    prs: prs(session, before, S.program.exercises),
   };
   await store.putSessions([session]);
   S.sessions.push(session);
-  const rr = session.routineId && routineById(session.routineId);
-  if (rr?.items.some(i => i.pin && session.exercises.some(e => e.exId === i.ex))) {
-    for (const i of rr.items) if (i.pin && session.exercises.some(e => e.exId === i.ex)) delete i.pin;
-    await saveProgram();
-  }
+  // 用過的 pin（降重、加回一組固定的重量）不刪：有了這場紀錄它自己會失效；這場刪掉重來時還要用
   sortSessions();
   S.prIdx = null;
   S.draft = null;
+  clearTimeout(saveTimer); saveTimer = null;
   await store.kvDel('draft');
-  await store.kvSet('snapshot', await store.exportAll());
+  await saveSnapshot().catch(e => console.warn('snapshot', e));   // 紀錄已經存好了，快照失敗不擋
   keepAwake(false);
   location.hash = `#/summary/${encodeURIComponent(session.id)}`;
 }
@@ -1375,7 +1434,7 @@ async function createExercise(name, unit, kind) {
     let hit = false;
     for (const e of s.exercises) if (!e.exId && normName(e.name) === n) { e.exId = id; e.unit = unit; hit = true; }
     if (hit) {
-      const v = volume(s, S.program.exercises, S.settings.bodyweightKg);
+      const v = volume(s, S.program.exercises);
       s.stats = { ...(s.stats || {}), volumeKg: v.kg, volumePartial: v.partial };
       changed.push(s);
     }
@@ -1390,10 +1449,10 @@ async function createExercise(name, unit, kind) {
 
 function statsRow(s, prCount) {
   const dur = s.stats?.durationMin ?? durationMin(s.start, s.end);
-  const vol = s.stats?.volumeKg ?? volume(s, S.program.exercises, S.settings.bodyweightKg).kg;
+  const vol = s.stats?.volumeKg ?? volume(s, S.program.exercises).kg;
   return `<div class="hstats">
     ${dur ? `<span>${ICON.clock}${fmtDur(dur)}</span>` : ''}
-    <span>${ICON.weight}${vol.toLocaleString()} kg</span>
+    <span>${ICON.weight}${(Number(vol) || 0).toLocaleString()} kg</span>
     <span>${ICON.trophy}${prCount} PR</span></div>`;
 }
 
@@ -1405,7 +1464,7 @@ function detailBody(s) {
     return `
       <div class="dex">
         <div class="dex-h"><b class="tr-link" data-act="trend" data-key="${esc(e.exId || `n:${e.name}`)}">${nmH(ex.name)}</b><span>${show1rm ? '1RM' : ''}</span></div>
-        ${(e.extra || []).map(st => `<div class="dset extra"><span class="idx t-${st.t}">${st.t === 'w' ? 'W' : 'D'}</span><span>${esc(setLabel(st, ex))}</span><span class="d1"></span></div>`).join('')}
+        ${(e.extra || []).map(st => `<div class="dset extra"><span class="idx t-${esc(st.t)}">${st.t === 'w' ? 'W' : 'D'}</span><span>${esc(setLabel(st, ex))}</span><span class="d1"></span></div>`).join('')}
         ${e.sets.map((st, si) => {
           const tags = pr?.marks?.[ei]?.[si];
           return `<div class="dset"><span class="idx">${si + 1}</span><span>${esc(setLabel(st, ex))}</span><span class="d1">${show1rm ? Math.round(e1rm(Number(st.w) || 0, st.r)) : ''}</span></div>
@@ -1509,7 +1568,8 @@ function openDetail(id) {
       else if (a === 'aiapply' || a === 'aiskip') { await actAi(b.dataset.rv, Number(b.dataset.i), a); close(); openDetail(id); }
       else if (a === 'edit') openSessionEditor(id, () => { close(); render(); openDetail(id); });
       else if (a === 'del') {
-        if (!(await ask('刪除這場紀錄？刪了就沒了（除非有備份）。', '刪除', true))) return;
+        if (!(await ask('刪除這場紀錄？刪錯的話，下次練完之前可以到設定頁還原「本機快照」。', '刪除', true))) return;
+        await saveSnapshot();
         await store.deleteSession(id);
         S.sessions = S.sessions.filter(x => x.id !== id);
         S.prIdx = null;
@@ -1551,10 +1611,10 @@ function openSessionEditor(id, after) {
           ${e.rows.map((st, si) => {
             const label = st.t === 'w' ? 'W' : st.t === 'd' ? 'D' : st.t === 'f' ? (n++, 'F') : String(++n);
             return `
-            <div class="set he ${st.t ? `t-${st.t}` : ''}" data-si="${si}">
+            <div class="set he ${st.t ? `t-${esc(st.t)}` : ''}" data-si="${si}">
               <button class="idx" data-s="setmenu" aria-label="第 ${si + 1} 組：類型或刪除">${label}</button>
               ${ex.kind === 'bodyweight' ? '<span class="bw">自重</span>' : `<input class="w" inputmode="decimal" value="${fmtW(st.w)}" aria-label="重量">`}
-              <input class="r" inputmode="numeric" value="${st.r ?? ''}" aria-label="次數">
+              <input class="r" inputmode="numeric" value="${esc(st.r)}" aria-label="次數">
             </div>`;
           }).join('')}
         </div>
@@ -1564,7 +1624,7 @@ function openSessionEditor(id, after) {
   const body = () => `
     <div class="he-top">
       <label class="field col">日期時間<input type="datetime-local" class="he-start" value="${esc(w.start)}"></label>
-      <label class="field col">時長（分）<input class="he-dur" inputmode="numeric" value="${w.dur ?? ''}" placeholder="—"></label>
+      <label class="field col">時長（分）<input class="he-dur" inputmode="numeric" value="${esc(w.dur)}" placeholder="—"></label>
     </div>
     ${w.exercises.map(exBlock).join('') || '<p class="muted small">沒有動作了，按下面「新增動作」。</p>'}
     <div class="row"><button class="btn tint wide" data-s="addex">＋ 新增動作</button></div>
@@ -1596,10 +1656,12 @@ function openSessionEditor(id, after) {
   const save = async () => {
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(w.start || '')) { toast('日期時間沒填好'); return; }
     if (w.start !== s.start && S.sessions.some(x => x !== s && x.start === w.start)) { toast('那個時間已經有另一場紀錄'); return; }
+    const blank = w.exercises.find(e => exOf(e).kind !== 'bodyweight' && e.rows.some(x => Math.round(numOf(x.r)) > 0 && !(numOf(x.w) >= 0)));
+    if (blank) { toast(`${nm(blank.name)}：有一組的重量還沒填好`); return; }
     let dropped = 0;
     const exercises = w.exercises.map(e => {
-      const rows = e.rows.filter(x => Math.round(Number(x.r)) > 0)
-        .map(x => ({ w: Number(x.w) || 0, r: Math.round(Number(x.r)), ...(x.t ? { t: x.t } : {}) }));
+      const rows = e.rows.filter(x => Math.round(numOf(x.r)) > 0)
+        .map(x => ({ w: numOf(x.w) || 0, r: Math.round(numOf(x.r)), ...(x.t ? { t: x.t } : {}) }));
       const extra = rows.filter(x => x.t === 'w' || x.t === 'd');
       const { sets: _s, extra: _x, ...rest } = e.orig || {};
       return { ...rest, exId: e.exId, name: e.name, unit: e.unit, sets: rows.filter(x => x.t !== 'w' && x.t !== 'd'), ...(extra.length ? { extra } : {}) };
@@ -1607,17 +1669,26 @@ function openSessionEditor(id, after) {
     if (!exercises.length) { toast('至少要留一組正式組；整場不要的話按詳細頁的「刪除」'); return; }
     if (dropped && !(await ask(`有 ${dropped} 個動作沒有正式組（次數都空白或只剩熱身），存檔時會拿掉。確定？`, '存'))) return;
     const dur = Math.round(Number(w.dur));
+    await saveSnapshot();   // 改之前的樣子，改錯了可以還原
+    // 改了時間：減組、固定重量的標記是用「那場的開始時間」記的，要跟著改，不然會被當成新的一場
+    if (w.start !== s.start) {
+      let hit = false;
+      for (const it of routineById(s.routineId)?.items || []) {
+        if (it.reducedAt === s.start) { it.reducedAt = w.start; hit = true; }
+        if (it.pin?.at === s.start) { it.pin = { ...it.pin, at: w.start }; hit = true; }
+      }
+      if (hit) await saveProgram();
+    }
     s.start = w.start;
     if (dur > 0) s.end = localIso(new Date(new Date(w.start).getTime() + dur * 60000));
     else delete s.end;
     s.exercises = exercises;
-    const v = volume(s, S.program.exercises, S.settings.bodyweightKg);
+    const v = volume(s, S.program.exercises);
     s.stats = { ...(s.stats || {}), durationMin: dur > 0 ? dur : null, volumeKg: v.kg, volumePartial: v.partial };
     s.edited = localIso();
     await store.putSessions([s]);
     sortSessions();
     S.prIdx = null;
-    await store.kvSet('snapshot', await store.exportAll());
     sheet.close();
     toast('已存');
     after?.();
@@ -1625,9 +1696,8 @@ function openSessionEditor(id, after) {
   sheet = openSheet(`
     <div class="sh-head"><button class="link" data-s="cancel">取消</button><b>編輯紀錄</b><button class="link" data-s="save">儲存</button></div>
     <div class="sh-body">${body()}</div>`, {
-    full: true,
+    full: true, keep: true,
     onAct: async (a, b, close) => {
-      if (a === 'dismiss') return;
       const blk = b?.closest('.he-ex');
       const e = blk ? w.exercises[Number(blk.dataset.ei)] : null;
       if (a === 'cancel') close();
@@ -1844,15 +1914,55 @@ function renderSettings() {
 
     <div class="card">
       <h3>備份</h3>
-      <p class="muted small">每次按「完成」會自動留一份本機快照；雲端同步之外，不定期匯出一份到檔案 App 或雲端硬碟比較保險。</p>
+      <p class="muted small">雲端同步之外，不定期匯出一份到檔案 App 或雲端硬碟比較保險。</p>
       <div class="row">
         <button class="btn" data-act="export">匯出備份（JSON）</button>
         <label class="btn">從備份還原<input type="file" id="restore" accept="application/json,.json" hidden></label>
       </div>
+      <div id="snapbox">${snapBox()}</div>
       <div class="muted small">永久儲存：${{ granted: '已取得', denied: '系統沒有給（從主畫面圖示開比較容易拿到）', unsupported: '這個瀏覽器不支援', '…': '…' }[S.persist]}</div>
     </div>
     <p class="muted small center">workout-pwa v${VERSION}</p>
   `;
+  if (S.snap === undefined) loadSnapInfo();
+}
+
+// ---- 本機快照與還原 ----
+
+/** 快照＝手機裡的一份完整備份：練完存一份；改紀錄、刪紀錄、還原之前先存一份（存的是動手前的樣子）。只留最近一份。 */
+async function saveSnapshot() {
+  const data = await store.exportAll();
+  await store.kvSet('snapshot', data);
+  S.snap = { at: data.exportedAt, n: data.sessions.length };
+}
+async function loadSnapInfo() {
+  const s = await store.kvGet('snapshot');
+  S.snap = s ? { at: s.exportedAt, n: s.sessions?.length || 0 } : null;
+  const box = document.getElementById('snapbox');
+  if (box) box.innerHTML = snapBox();
+}
+const snapBox = () => (S.snap ? `
+  <p class="muted small">本機快照：${fmtDate(localIso(new Date(S.snap.at)))}，${S.snap.n} 場。練完、改紀錄、刪紀錄、還原之前會自動存，只留最近一份。</p>
+  <div class="row"><button class="btn" data-act="snaprestore">還原到這份快照</button></div>` : '<p class="muted small">還沒有本機快照（練完一場會自動存）。</p>');
+
+/** 還原備份檔或快照：先檢查、說清楚會變什麼，按了才寫。現在的樣子會存成快照，還原錯了可以再還原回去。 */
+async function restoreFrom(data) {
+  if (S.draft) { toast('有一場正在進行，先完成或放棄才能還原', 4000); return; }
+  const now = await store.exportAll();
+  const plan = planRestore(data, now);
+  const parts = [
+    `${plan.exportedAt ? `${fmtDate(localIso(new Date(plan.exportedAt)))} 的備份` : '備份檔'}，共 ${plan.sessions.length} 場`,
+    `會補上 ${plan.fresh} 場、蓋掉內容不同的 ${plan.replaced} 場；手機上多出來的場次會留著`,
+    plan.program ? '課表換成備份裡的' : '備份裡的課表不能用，保留現在的課表',
+  ];
+  if (plan.bad) parts.push(`有 ${plan.bad} 場格式壞掉，會略過`);
+  if (!(await ask(`${parts.join('。')}。確定還原？`, '還原', true))) return;
+  try { await store.importAll(plan, now); } catch (e) { throw new Error(`資料沒有變（${e.message}）`); }
+  await load();
+  S.snap = { at: now.exportedAt, n: now.sessions.length };
+  applyScale();
+  toast(`還原好了（${plan.sessions.length} 場）`);
+  render();
 }
 
 
@@ -1871,6 +1981,7 @@ function renderImportPreview(ip) {
       <p class="small">共 ${ip.items.length} 場（${range}）：新增 ${fresh.length}${repl.length ? `、換成 CSV 版 ${repl.length}` : ''}${dups.length ? `、已有 ${dups.length}` : ''}。
         對得上現在課表的 ${matched} 場${ip.items.length - matched ? `；其餘 ${ip.items.length - matched} 場是舊課表，只當歷史紀錄，不影響輪替和加重` : ''}。
         ${sk ? `略過：熱身組 ${sk.warmup}、遞減組 ${sk.drop}、休息計時 ${sk.rest}${sk.other ? `、其他 ${sk.other}` : ''}。` : ''}</p>` : ''}
+    ${ip.noDate ? `<p class="warn-text small">有 ${ip.noDate} 場看不出日期，沒有列入。複製時要連同標題下面的日期那一行。</p>` : ''}
     <ul class="plan">
       ${big && shown.length ? '<li class="muted small">最近 10 場：</li>' : ''}
       ${shown.map(s => `<li>
@@ -1900,6 +2011,10 @@ function previewImport(text, source) {
     source = 'import';
     parsed = mapToProgram(parseWorkouts(text), S.program, 'import');
   }
+  // 看不出日期的沒辦法排序也沒辦法判斷重複：不收，在預覽說明
+  const all = parsed.length;
+  parsed = parsed.filter(s => s.start);
+  const noDate = all - parsed.length;
   parsed.sort((a, b) => a.start.localeCompare(b.start));
   const byStart = new Map(S.sessions.map(s => [s.start, s]));
   const seen = new Set();
@@ -1913,13 +2028,13 @@ function previewImport(text, source) {
     seen.add(s.start);
     return { ...s, dup, replace };
   });
-  S.importPreview = { source, text: source === 'csv' ? '' : text, items, skipped };
+  S.importPreview = { source, text: source === 'csv' ? '' : text, items, skipped, noDate };
 }
 
 async function doImport() {
   const ip = S.importPreview;
   const items = ip.items.filter(s => !s.dup).map(({ dup, replace, ...s }) => {
-    const v = volume(s, S.program.exercises, S.settings.bodyweightKg);
+    const v = volume(s, S.program.exercises);
     const r = s.routineId && routineById(s.routineId);
     return {
       ...s,
@@ -1929,8 +2044,7 @@ async function doImport() {
     };
   });
   const replaced = new Set(ip.items.filter(s => s.replace).map(s => s.replace));
-  for (const id of replaced) await store.deleteSession(id);
-  await store.putSessions(items);
+  await store.putSessions(items, [...replaced]);
   S.sessions = S.sessions.filter(s => !replaced.has(s.id)).concat(items);
   sortSessions();
   S.prIdx = null;
@@ -1994,6 +2108,7 @@ function render() {
 }
 
 document.addEventListener('click', async ev => {
+  if (audio && audio.state !== 'running') unlockAudio();
   const b = ev.target.closest('[data-act]');
   if (!b || b.disabled) return;
   const act = b.dataset.act;
@@ -2044,10 +2159,16 @@ document.addEventListener('click', async ev => {
     const si = Number(row.dataset.si);
     const e = S.draft.exercises[ei];
     const s = e.sets[si];
+    if (!s.done) {
+      const why = badSet(e, s);
+      if (why) { toast(why, 4000); return; }
+      s.r = numOf(s.r);
+      if (e.kind !== 'bodyweight') s.w = numOf(s.w);
+    }
     s.done = !s.done;
     row.classList.toggle('done', s.done);
     if (s.done) startRest(restOf(e));
-    saveDraft();
+    await saveDraftNow();   // 打完勾常常馬上鎖螢幕或切走，不等
   } else if (act === 'addset') {
     const e = S.draft.exercises[ei];
     const lastSet = e.sets[e.sets.length - 1] || { w: e.kind === 'bodyweight' ? 0 : (e.prev?.[0]?.w ?? ''), r: e.prev?.[0]?.r ?? '' };
@@ -2058,7 +2179,7 @@ document.addEventListener('click', async ev => {
   else if (act === 'exmenu') openExMenu(ei);
   else if (act === 'addex') await addExerciseToDraft();
   else if (act === 'step') await setStep(ei, Number(b.dataset.step));
-  else if (act === 'step-custom') await setStep(ei, Number(exEl.querySelector('.stepin').value));
+  else if (act === 'step-custom') await setStep(ei, numOf(exEl.querySelector('.stepin').value));
   else if (act === 'rest-plus' || act === 'rest-minus') {
     if (S.draft?.restEnd) {
       S.draft.restEnd += act === 'rest-plus' ? 30000 : -30000;
@@ -2067,7 +2188,14 @@ document.addEventListener('click', async ev => {
     }
   } else if (act === 'rest-skip') { if (S.draft) { S.draft.restEnd = null; saveDraft(); tick(); } }
   else if (act === 'detail') openDetail(b.dataset.id);
-  else if (act === 'parse') { previewImport($('#imptext').value); renderSettings(); }
+  else if (act === 'parse') {
+    try { previewImport($('#imptext').value); } catch (e) { console.warn(e); toast('這段文字解析不了'); return; }
+    renderSettings();
+  }
+  else if (act === 'snaprestore') {
+    try { await restoreFrom(await store.kvGet('snapshot')); } catch (e) { toast(`還原失敗：${e.message}`, 5000); }
+  }
+  else if (act === 'reload') location.reload();
   else if (act === 'cancelimport') { S.importPreview = null; renderSettings(); }
   else if (act === 'morehist') { S.histLimit = (S.histLimit || HIST_PAGE) + HIST_PAGE; const y = window.scrollY; renderHistory(); window.scrollTo(0, y); }
   else if (act === 'doimport') await doImport();
@@ -2087,18 +2215,19 @@ document.addEventListener('change', async ev => {
   }
   if (t.id === 'restore' && t.files?.[0]) {
     try {
-      const n = await store.importAll(JSON.parse(await t.files[0].text()));
-      await load();
-      toast(`還原 ${n} 場`);
-      renderSettings();
-    } catch (e) { toast(`還原失敗：${e.message}`); }
+      const text = await t.files[0].text();
+      t.value = '';   // 同一個檔可以再選一次
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error('不是這個 App 的備份檔'); }
+      await restoreFrom(data);
+    } catch (e) { toast(`還原失敗：${e.message}`, 5000); }
     return;
   }
 
 });
 
 // 訓練中改重量／次數：直接改 draft，不重畫（避免輸入框失焦）。
-// 改了某組重量時，後面還沒打勾的組跟著改（通常整個動作同一個重量）。
+// 改了某組重量時，後面還沒打勾的「同類」組跟著改（通常整個動作同一個重量）；熱身、遞減、正式組互不影響。
 document.addEventListener('input', ev => {
   const t = ev.target;
   const row = t.closest('.set');
@@ -2106,10 +2235,12 @@ document.addEventListener('input', ev => {
   const e = S.draft.exercises[Number(t.closest('.ex').dataset.ei)];
   const si = Number(row.dataset.si);
   if (t.classList.contains('w')) {
-    e.sets[si].w = t.value;
+    const kindOf = s => (isWork(s) ? '' : s.t);
+    const v = t.value.replace(',', '.');
+    e.sets[si].w = v;
     e.sets.forEach((s, i) => {
-      if (i > si && !s.done) {
-        s.w = t.value;
+      if (i > si && !s.done && kindOf(s) === kindOf(e.sets[si])) {
+        s.w = v;
         const inp = t.closest('.sets').querySelector(`.set[data-si="${i}"] .w`);
         if (inp) inp.value = t.value;
       }
@@ -2122,7 +2253,9 @@ document.addEventListener('focusin', ev => { if (ev.target.matches?.('.set input
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && location.hash === '#/workout') { keepAwake(true); tick(); }
+  if (document.visibilityState === 'hidden' && saveTimer) saveDraftNow();   // 還沒寫的馬上寫，App 可能就此被關掉
 });
+window.addEventListener('pagehide', () => { if (saveTimer) saveDraftNow(); });
 
 window.addEventListener('hashchange', render);
 
@@ -2134,7 +2267,7 @@ async function load() {
     (S.program.mig ||= {}).kneeRaise10 = true;
     await store.kvSet('program', S.program);
   }
-  S.settings = (await store.kvGet('settings')) || { bodyweightKg: null };
+  S.settings = (await store.kvGet('settings')) || {};
   S.sessions = await store.allSessions();
   sortSessions();
   S.prIdx = null;
@@ -2158,7 +2291,7 @@ async function main() {
     let reloading = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController || reloading) return;
-      if (S.draft) { toast('有新版本，練完重開 App 就會更新'); return; }
+      if (S.draft || document.querySelector('.sheet-bg')) { toast('有新版本，重開 App 就會更新'); return; }   // 訓練中、編輯中不打斷
       reloading = true;
       location.reload();
     });
@@ -2166,4 +2299,10 @@ async function main() {
   }
 }
 
-main();
+main().catch(e => {
+  console.error(e);
+  view().innerHTML = `
+    ${bigTitle('打不開資料')}
+    <div class="card">手機裡的紀錄讀不出來（${esc(e.message || e)}）。資料通常還在，先按重新載入；還是不行就把 App 完全關掉再開。<b>不要刪掉主畫面的 App</b>，刪了紀錄就真的沒了。
+      <div class="row"><button class="btn primary" data-act="reload">重新載入</button></div></div>`;
+});

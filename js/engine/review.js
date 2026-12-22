@@ -7,12 +7,16 @@
 //   退步 1 場：只標記，不給建議
 //   自重動作做滿上限：建議改成負重（從最小一級開始）
 //   減組後做滿要加重了：建議把那組加回來
+//   上一場做滿、正要加重的動作不出停滯／退步卡（例如 13→12 下但仍達上限 12）
 //   停滯不建議換變化式、不考慮休息時間（使用者決定：休息一律當作足夠）
 //
 // 課表動作（item）上的欄位：
 //   origSets   減組前的組數（有＝減過組）
 //   reducedAt  減組時這個課表×動作最後一場的開始時間；停滯只從這之後重新算
-//   pin        { weight, at, why: 'deload'|'restore' }：下一場固定用這個重量，at 之後有這個動作的紀錄就失效
+//   pin        { weight, from?, n?, at, why: 'deload'|'restore' }：下一場固定用這個重量，at 之後有這個動作的紀錄就失效
+//              （失效的不刪：那場紀錄被刪掉重來時還要用）。restore＝組數變多但加重照舊（加回一組、AI 加組、手動加組）；
+//              當時不知道級距時 weight 是 null、from 記原重量，等問到級距再算。
+//              restore 的依據是 at 那場用 from 做滿 n 組：那場被刪掉、改成沒做滿、或上限調高，就不再加重
 
 import { summarize, nextTarget } from './progression.js';
 
@@ -37,21 +41,29 @@ export function regressedTwice(hist, n) {
   return a.top === b.top && b.top === c.top && a.totalAtTop > b.totalAtTop && b.totalAtTop > c.totalAtTop;
 }
 
-/** 降約 10%：從現在的重量扣「最接近 10% 的整數格」（至少 1 格）；級距未知取到 0.5。負重動作有體重時用總負荷算。 */
-export function deloadWeight(top, ex, bodyweightKg = null) {
-  if (ex.kind === 'added') {
-    const total = bodyweightKg ? bodyweightKg + top : null;
-    const cut = total ? total * 0.1 : top * 0.1;
-    const steps = ex.step ? Math.max(1, Math.round(cut / ex.step)) : null;
-    return Math.max(0, steps ? r2(top - steps * ex.step) : Math.floor((top - cut) * 2) / 2);
-  }
-  const cut = top * 0.1;
-  if (ex.step) return r2(top - Math.max(1, Math.round(cut / ex.step)) * ex.step);
-  return Math.floor((top - cut) * 2) / 2;
+/**
+ * 降約 10%：從現在的重量扣「最接近 10% 的整數格」（至少 1 格）。負重動作只看負重、不管體重（使用者決定），可以降到 +0。
+ * 級距未知時用常見的一格（kg 2.5、lb 5）往下取整，免得給出掛不出來的重量。降不下去（已經是最輕）回 null。
+ */
+export function deloadWeight(top, ex) {
+  const grid = ex.step || (ex.unit === 'lb' ? 5 : 2.5);
+  const w = ex.step
+    ? r2(top - Math.max(1, Math.round((top * 0.1) / grid)) * grid)
+    : r2(Math.floor((top * 0.9) / grid) * grid);
+  if (ex.kind === 'added') return top > 0 ? Math.max(0, w) : null;
+  return w > 0 && w < top ? w : null;
 }
 
 /** pin 還有效嗎：at 之後這個課表還沒有這個動作的紀錄。 */
-export const pinActive = (item, hist) => !!item.pin && !hist.some(h => String(h.start) > String(item.pin.at));
+export function pinActive(item, hist) {
+  const p = item.pin;
+  if (!p || hist.some(h => String(h.start) > String(p.at))) return false;
+  if (p.why !== 'restore' || p.n == null) return true;   // 沒記 n 的是 v0.3.1 以前存的，照舊
+  const base = hist.find(h => String(h.start) === String(p.at));
+  if (!base?.sets?.length) return false;
+  const s = summarize(base.sets, p.n);
+  return s.top === p.from && s.work.length >= p.n && !s.droppedAfterTop && s.work.every(x => x.r >= item.repMax);
+}
 
 /** 減過組的話，停滯只看減組之後的場次。 */
 export function stallAfterReduce(item, ex, hist) {
@@ -62,27 +74,63 @@ export function stallAfterReduce(item, ex, hist) {
 }
 
 /**
+ * 下一場的目標：雙重漸進的結果，加上減組後重算的停滯、還沒用掉的 pin。App 與電腦端 AI 檢討都用這個。
+ * @param hist 同課表×同動作的紀錄（不要放其他課表的；參考其他課表時直接用 nextTarget）
+ * @returns nextTarget 的結果，另加 pinned: 'deload'|'restore'|undefined
+ */
+export function planNext(item, ex, hist) {
+  let res = nextTarget(item, ex, hist);
+  if (item.reducedAt) {
+    const st = stallAfterReduce(item, ex, hist);
+    res = { ...res, stalled: st.stalled, stallSessions: st.stallSessions };
+  }
+  if (!pinActive(item, hist)) return res;
+  const { why, from } = item.pin;
+  if (why !== 'restore') return { ...res, nextWeight: item.pin.weight, increase: false, needsStep: false, pinned: why };
+  const lastTop = from ?? res.lastTop;
+  const weight = item.pin.weight ?? (ex.step != null && lastTop != null ? r2(lastTop + ex.step) : null);
+  return {
+    ...res, lastTop, nextWeight: weight, increase: true, needsStep: weight == null, pinned: why,
+    targets: Array(item.sets).fill(item.repMax), stalled: false, stallSessions: 0,
+  };
+}
+
+/**
+ * 組數變多時保住「這次該加的重量」：組數一多，上一場就變成「沒做滿」，加重會被吃掉。
+ * @param item 改之前的課表動作；next 改好的（會回傳新物件，不改原物件）
+ */
+export function keepIncrease(item, next, ex, hist) {
+  if (!ex || !hist?.length || next.sets <= item.sets || pinActive(item, hist)) return next;
+  const r = nextTarget({ ...item, repMax: next.repMax }, ex, hist);   // 同時調高上限的話，用新上限看有沒有做滿
+  if (!r.increase) return next;
+  return { ...next, pin: { weight: r.nextWeight, from: r.lastTop, n: item.sets, at: hist[hist.length - 1].start, why: 'restore' } };
+}
+
+/**
  * 這個課表×動作要不要出建議卡。
  * @param item  課表裡的動作 { sets, repMax, origSets?, reducedAt?, pin? }
  * @param ex    動作設定 { unit, step, kind }
  * @param hist  同課表×同動作的紀錄，舊→新（不要放其他課表的）
  * @returns null | { type: 'dropSet'|'deload'|'toAdded'|'restoreSet', ... }
  */
-export function suggest(item, ex, hist, { bodyweightKg = null } = {}) {
+export function suggest(item, ex, hist) {
   if (!hist.length || pinActive(item, hist)) return null;
   const res = nextTarget(item, ex, hist);
   const last = hist[hist.length - 1].start;
   if (res.capped) return { type: 'toAdded', at: last };
   if (item.origSets && res.increase) {
-    return { type: 'restoreSet', from: item.sets, to: item.origSets, weight: res.nextWeight, needsStep: res.needsStep, at: last };
+    return { type: 'restoreSet', from: item.sets, to: item.origSets, weight: res.nextWeight, top: res.lastTop, needsStep: res.needsStep, at: last };
   }
+  if (res.increase) return null;
   const st = stallAfterReduce(item, ex, hist);
   if (!st.stalled && !st.regressed2) return null;
   const why = st.stalled ? { reason: 'stall', sessions: st.stallSessions } : { reason: 'regress', sessions: 2 };
   if (!item.origSets && item.sets > 2) return { type: 'dropSet', from: item.sets, to: item.sets - 1, ...why, at: last };
   if (ex.kind === 'bodyweight') return null;   // 沒有重量可降
+  const weight = deloadWeight(res.lastTop, ex);
+  if (weight == null) return null;   // 已經是最輕的一格
   return {
-    type: 'deload', from: res.lastTop, weight: deloadWeight(res.lastTop, ex, bodyweightKg),
+    type: 'deload', from: res.lastTop, weight,
     sets: item.origSets || item.sets, ...why, at: last,
   };
 }
@@ -100,8 +148,8 @@ export function addSetBlock(item, add) {
   return null;
 }
 
-/** 套用加組：回傳改好的 item（不改原物件）。 */
-export const applyAddSet = (item, add) => ({ ...item, sets: item.sets + add });
+/** 套用加組：回傳改好的 item（不改原物件）。給 ex、hist（同課表紀錄）時，正要加重的重量會先固定下來。 */
+export const applyAddSet = (item, add, ex, hist) => keepIncrease(item, { ...item, sets: item.sets + add }, ex, hist);
 
 /**
  * 套用建議：回傳改好的 item（不改原物件）。
@@ -116,7 +164,8 @@ export function applySuggestion(item, sg) {
   } else if (sg.type === 'restoreSet') {
     it.sets = sg.to; delete it.origSets; delete it.reducedAt;
     // 組數加回來後前 N 組會變成「沒做滿」，加重會被吃掉：下一場重量先固定成這次算好的
-    if (sg.weight != null) it.pin = { weight: sg.weight, at: sg.at, why: 'restore' };
+    // （級距未知時 weight 是 null：先記原重量，開始訓練問到級距再算）
+    it.pin = { weight: sg.weight ?? null, from: sg.top, n: item.sets, at: sg.at, why: 'restore' };
   }
   return it;
 }

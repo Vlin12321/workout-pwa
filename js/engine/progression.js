@@ -2,7 +2,7 @@
 //
 //   所有工作組都做到次數上限（或超過）→ 下一場 + 最小一級
 //   還有組沒做滿 → 重量不變，每組目標 = 上次該組次數 + 1（不超過上限）
-//   同重量連續 3 場總次數沒有超過這 3 場的第一場 → 標「停滯」，只標記、不自動改
+//   同重量連續 3 場（從總次數最好那場算起、含那場）沒再進步 → 標「停滯」，只標記、不自動改
 //
 // 試算時補上的細則（企劃「試算發現的規則缺口」）：
 //   - 只看前 N 組（N＝課表組數）
@@ -11,6 +11,8 @@
 //   - 進度以「課表×動作」各自算：history 只放同一個課表裡這個動作的紀錄
 //   - 自重動作做滿上限不加重量，改提示「改負重或換較難的變化式」
 //   - 最小級距未知（step = null）時回 needsStep，讓 App 問使用者一次
+//   - 減過組（item.reducedAt）：有沒有做滿只看減組之後的場次。減組前那場少看一組剛好「做滿」不算，
+//     下一場先用原重量把新的組數做滿一次，才加重
 
 const r2 = x => Math.round(x * 100) / 100;
 
@@ -25,7 +27,7 @@ export function summarize(sets, n) {
 }
 
 /**
- * @param item    課表裡的動作：{ sets, repMax }
+ * @param item    課表裡的動作：{ sets, repMax, reducedAt? }
  * @param ex      動作設定：{ unit, step, kind }
  * @param history 同課表×同動作的過去紀錄，舊→新：[{ start, sets: [{ w, r }] }]
  * @returns {{
@@ -53,14 +55,15 @@ export function nextTarget(item, ex, history) {
   const last = valid[valid.length - 1];
   const s = summarize(last.sets, n);
   const isFull = si => si.work.length >= n && si.work.every(x => x.r >= cap) && !si.droppedAfterTop;
-  const full = isFull(s);
+  const afterReduce = h => !item.reducedAt || String(h.start) > String(item.reducedAt);
+  const full = isFull(s) && afterReduce(last);
 
   // 停滯（同重量連續 3 場總次數沒增加）：從最後一場往回找「同重量、沒做滿」的連續場次，再看最好的總次數出現在第幾場。
   // 做滿的場次不算：那是該加重卻沒加，不是練不上去。
   const streak = [];
   for (let i = valid.length - 1; i >= 0; i--) {
     const si = summarize(valid[i].sets, n);
-    if (si.top !== s.top || isFull(si)) break;
+    if (si.top !== s.top || isFull(si) || !afterReduce(valid[i])) break;
     streak.unshift(si.totalAtTop);
   }
   const best = streak.length ? Math.max(...streak) : 0;

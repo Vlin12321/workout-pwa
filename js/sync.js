@@ -9,6 +9,7 @@
 //
 // 上傳佇列存在 kv 'syncQueue'：{ s: { 場次id: 1 上傳｜0 刪除 }, kv: { program: 1, settings: 1 }, full }
 //   full＝整包對一次（第一次同步、換了帳號、從備份還原）：本機全部上傳，雲端多出來的刪掉。
+//   上傳中的那批（inflight）傳成功才從磁碟拿掉：訊號差時會卡很久，這時 App 被關掉，下次開還要補傳。
 // Firebase SDK 用到才從 CDN 載（不進 Service Worker 快取）；載不到（離線）就等下次。
 // 唯一的下載是 reviews：開 App、回到前景時抓（最多 5 分鐘一次），抓到就通知畫面（onReviews）。
 
@@ -25,6 +26,7 @@ const revListeners = [];
 let revAt = 0;
 let fb = null;            // { db, F（firestore 函式）, uid }
 let queue = { s: {}, kv: {}, full: false };
+let inflight = null;      // 正在上傳的那批
 let loadP = null, flushing = false, again = false, timer = null, starting = null;
 
 export const syncState = () => ({ ...state });
@@ -32,8 +34,13 @@ export const onSyncChange = fn => listeners.push(fn);
 export const onReviews = fn => revListeners.push(fn);
 
 const countPending = q => Object.keys(q.s).length + Object.keys(q.kv).length;
+// 上傳中＋新排進來的（同一筆以新的為準）
+const allQueued = () => (inflight
+  ? { s: { ...inflight.s, ...queue.s }, kv: { ...inflight.kv, ...queue.kv }, full: inflight.full || queue.full }
+  : queue);
 function emit(patch) {
-  Object.assign(state, patch, { pending: queue.full ? Math.max(1, countPending(queue)) : countPending(queue) });
+  const q = allQueued();
+  Object.assign(state, patch, { pending: q.full ? Math.max(1, countPending(q)) : countPending(q) });
   for (const f of listeners) { try { f(syncState()); } catch (e) { console.warn(e); } }
 }
 
@@ -41,13 +48,13 @@ function emit(patch) {
 const loadQueue = () => (loadP ||= store.kvGet('syncQueue').then(q => {
   if (q) queue = { s: { ...(q.s || {}) }, kv: { ...(q.kv || {}) }, full: !!q.full };
 }));
-const saveQueue = () => store.kvSet('syncQueue', queue);
+const saveQueue = () => store.kvSet('syncQueue', allQueued());
 
 /** 本機有變動（store.js 呼叫）：排進佇列，稍等一下再上傳（連續改動合併成一次）。 */
 async function mark(ch) {
   await loadQueue();
-  if (ch.put) for (const id of ch.put) queue.s[id] = 1;
   if (ch.del) for (const id of ch.del) queue.s[id] = 0;
+  if (ch.put) for (const id of ch.put) queue.s[id] = 1;
   if (ch.kv) queue.kv[ch.kv] = 1;
   if (ch.full) queue.full = true;
   await saveQueue();
@@ -141,7 +148,7 @@ async function flush() {
   if (fb && !fb.fresh && !queue.full && !countPending(queue)) { emit({ status: 'ok' }); return; }   // 還沒登入過的話照樣登入一次，才知道要不要整包對
   if (!navigator.onLine) { emit({ status: 'offline' }); return; }
   flushing = true;
-  const taken = queue;
+  const taken = inflight = queue;
   queue = { s: {}, kv: {}, full: false };
   try {
     emit({ status: 'syncing', error: null });
@@ -171,12 +178,13 @@ async function flush() {
     const last = new Date().toISOString();
     await store.kvSet('syncMeta', { uid, last });
     fb.fresh = false;
+    inflight = null;
     await saveQueue();
     emit({ status: 'ok', last });
   } catch (e) {
     // 傳失敗：拿出來的放回佇列（期間新排進來的優先）
-    queue = { s: { ...taken.s, ...queue.s }, kv: { ...taken.kv, ...queue.kv }, full: taken.full || queue.full };
-    await saveQueue();
+    if (inflight) { queue = allQueued(); inflight = null; }
+    await saveQueue().catch(err => console.warn('sync queue', err));
     const offline = e.message === 'offline' || !navigator.onLine;
     emit({ status: offline ? 'offline' : 'error', error: offline ? null : (e.code || e.message || String(e)) });
     if (!offline) schedule(60000);   // 其他錯誤一分鐘後再試

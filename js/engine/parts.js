@@ -26,26 +26,27 @@ export const PART_LIST = [
   { id: 'other',     label: '其他',   target: null, max: null },   // 內收、下背、小腿：使用者的表不算這些
 ];
 
-// 由上往下比對，第一條對到的為準（順序有意義：例如 leg curl 要在 curl 之前、glute kickback 要在 kickback 之前）
+// 由上往下比對，第一條對到的為準（順序有意義：例如 leg curl 要在 curl 之前、glute kickback 要在 kickback 之前、
+// incline row 要在 incline 之前、straight arm pulldown 要在 pulldown 之前）
 const RULES = [
   [/adductor|back extension|hyperextension|superman|羅馬椅|calf|小腿/, { other: 1 }],
   [/crunch|sit ?up|knee raise|leg raise|ab wheel|twist|wood ?chop|dead bug|mountain|plank|torso rotation/, { core: 1 }],
   [/abductor|hip thrust|glute|bridge|pull through/, { glutes: 1 }],
   [/leg curl|hamstring|nordic/, { hams: 1 }],
   [/deadlift|\brdl\b|rack pull|good ?morning|stiff/, { hams: 1 }],
-  [/squat|leg press|lunge|step.?up|box jump|leg extension|sissy|hack/, { quads: 1 }],
+  [/squat|leg press|lunge|step.?up|box jump|leg extension|sissy|hack|鐘擺/, { quads: 1 }],
   [/reverse fly|rear delt|face pull/, { rearDelt: 1 }],
   [/lateral raise|upright row/, { sideDelt: 1 }],
   [/front raise/, { frontDelt: 1 }],
-  [/overhead press|shoulder press|military|arnold|push press|landmine press/, { frontDelt: 1, triceps: 0.5 }],
+  [/pullover|straight.?arm|直臂/, { lats: 1 }],
+  [/\brow(s|ing)?\b|划船|滑船/, { upperBack: 1, biceps: 0.5 }],
+  [/handstand|overhead press|shoulder press|military|arnold|push press|landmine press/, { frontDelt: 1, triceps: 0.5 }],
   [/bench dip|tricep|skull|pushdown|kickback|french press/, { triceps: 1 }],
   [/curl/, { biceps: 1 }],
   [/\bfly\b|flye|pec deck|crossover|around the world/, { chest: 1 }],
-  [/bench press|chest press|push ?up|\bdip|floor press|incline|decline/, { chest: 1, triceps: 0.5 }],
+  [/bench press|chest press|spoto|下胸|push ?up|\bdip|floor press|incline|decline/, { chest: 1, triceps: 0.5 }],
   [/pull ?up|chin ?up|pull ?down/, { lats: 1, biceps: 0.5 }],
-  [/pullover|straight arm/, { lats: 1 }],
   [/shrug/, { upperBack: 1 }],
-  [/row/, { upperBack: 1, biceps: 0.5 }],
 ];
 
 /** 動作名稱 → 每組算給哪些部位幾組；認不出來回 null。 */

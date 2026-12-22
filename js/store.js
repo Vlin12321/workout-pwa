@@ -1,7 +1,11 @@
 // IndexedDB：兩個 store
-//   kv        program（課表與動作設定）、settings、draft（進行中的訓練）、snapshot（最近一次完成時的 JSON 備份）
+//   kv        program（課表與動作設定）、settings、draft（進行中的訓練）、
+//             snapshot（本機快照：練完、改紀錄、刪紀錄、還原之前各存一份，設定頁可以還原回去）
 //   sessions  每場訓練，keyPath id
 // 資料一開始就按「一位使用者一份」：雲端（Firestore）放在 users/{uid}/ 底下，結構相同（見 sync.js）。
+//
+// iPhone 把 App 放到背景一陣子後，資料庫連線可能被系統切斷（之後每次存取都丟錯誤）：
+// 失敗時丟掉舊連線、重開再試一次；還是不行就丟 StorageError，由 app.js 顯示提示。
 
 const DB_NAME = 'workout-pwa';
 const DB_VER = 1;
@@ -16,40 +20,68 @@ function open() {
       if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
       if (!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions', { keyPath: 'id' });
     };
-    req.onsuccess = () => resolve(req.result);
+    const mine = () => dbp === p;
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => { if (mine()) dbp = null; };                       // 被系統切斷：下次重開
+      db.onversionchange = () => { db.close(); if (mine()) dbp = null; };   // 讓別的分頁可以升級或刪除
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
+  const p = dbp;
+  p.catch(() => { if (dbp === p) dbp = null; });   // 開不起來不要把失敗記住
   return dbp;
 }
 
-function tx(store, mode, fn) {
-  return open().then(db => new Promise((resolve, reject) => {
-    const t = db.transaction(store, mode);
-    const s = t.objectStore(store);
-    let result;
-    Promise.resolve(fn(s)).then(r => { result = r; });
-    t.oncomplete = () => resolve(result);
-    t.onerror = () => reject(t.error);
-    t.onabort = () => reject(t.error);
-  }));
+export class StorageError extends Error {
+  constructor(cause) { super(cause?.message || String(cause || '')); this.name = 'StorageError'; this.cause = cause; }
 }
 
-const req2p = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+/** 用連線做一件事；失敗就重開連線再試一次（讀、put、delete 重做都不會有副作用）。 */
+async function withDb(fn) {
+  try { return await fn(await open()); } catch (e) {
+    if (e?.name === 'DataCloneError') throw new StorageError(e);   // 資料本身存不進去，重試沒用
+    console.warn('IndexedDB 重開連線再試', e);
+    const old = dbp;
+    dbp = null;
+    old?.then(db => db.close()).catch(() => {});
+    try { return await fn(await open()); } catch (e2) { throw new StorageError(e2); }
+  }
+}
 
-export const kvGet = key => open().then(db => req2p(db.transaction('kv').objectStore('kv').get(key)));
+/** 一個交易寫完（可以跨 store）；中途失敗整個不算。fn 收 t.objectStore。 */
+const write = (stores, fn) => withDb(db => new Promise((resolve, reject) => {
+  const t = db.transaction(stores, 'readwrite');
+  t.oncomplete = () => resolve();
+  t.onerror = () => reject(t.error);
+  t.onabort = () => reject(t.error || new Error('交易中斷'));
+  try { fn(name => t.objectStore(name)); } catch (e) { try { t.abort(); } catch { /* 已經結束 */ } reject(e); }
+}));
+const read = (store, fn) => withDb(db => new Promise((resolve, reject) => {
+  const r = fn(db.transaction(store).objectStore(store));
+  r.onsuccess = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+}));
+
+export const kvGet = key => read('kv', s => s.get(key));
 // 雲端同步的掛鉤（sync.js 註冊）：場次、課表、設定有變動就通知，由它排進上傳佇列。draft、snapshot 不上傳。
 let changeHook = null;
 export const onChange = fn => { changeHook = fn; };
 const SYNC_KV = new Set(['program', 'settings']);
 const notify = ch => { try { changeHook?.(ch); } catch (e) { console.warn('sync hook', e); } };
 
-export const kvSet = (key, val) => tx('kv', 'readwrite', s => { s.put(val, key); }).then(r => { if (SYNC_KV.has(key)) notify({ kv: key }); return r; });
-export const kvDel = key => tx('kv', 'readwrite', s => { s.delete(key); });
+export const kvSet = (key, val) => write(['kv'], st => { st('kv').put(val, key); }).then(() => { if (SYNC_KV.has(key)) notify({ kv: key }); });
+export const kvDel = key => write(['kv'], st => { st('kv').delete(key); });
 
-export const allSessions = () => open().then(db => req2p(db.transaction('sessions').objectStore('sessions').getAll()));
-export const getSession = id => open().then(db => req2p(db.transaction('sessions').objectStore('sessions').get(id)));
-export const putSessions = list => tx('sessions', 'readwrite', s => { for (const x of list) s.put(x); }).then(r => { notify({ put: list.map(x => x.id) }); return r; });
-export const deleteSession = id => tx('sessions', 'readwrite', s => { s.delete(id); }).then(r => { notify({ del: [id] }); return r; });
+export const allSessions = () => read('sessions', s => s.getAll());
+export const getSession = id => read('sessions', s => s.get(id));
+/** 寫入場次；del 是同時要刪掉的場次 id（CSV 版換掉文字版），同一個交易。 */
+export const putSessions = (list, del = []) => write(['sessions'], st => {
+  for (const id of del) st('sessions').delete(id);
+  for (const x of list) st('sessions').put(x);
+}).then(() => { notify({ del, put: list.map(x => x.id) }); });
+export const deleteSession = id => write(['sessions'], st => { st('sessions').delete(id); }).then(() => { notify({ del: [id] }); });
 
 /** 整包匯出（備份用）。 */
 export async function exportAll() {
@@ -57,14 +89,19 @@ export async function exportAll() {
   return { app: 'workout-pwa', exportedAt: new Date().toISOString(), program, settings, sessions };
 }
 
-/** 從備份還原：場次以 id 合併（同 id 覆蓋），課表與設定整個換掉。 */
-export async function importAll(data) {
-  if (!data || data.app !== 'workout-pwa' || !Array.isArray(data.sessions)) throw new Error('不是這個 App 的備份檔');
-  if (data.program) await kvSet('program', data.program);
-  if (data.settings) await kvSet('settings', data.settings);
-  await putSessions(data.sessions);
+/**
+ * 從備份還原：場次以 id 合併（同 id 覆蓋），課表與設定整個換掉。一個交易寫完，中途失敗什麼都不變。
+ * @param plan   engine/backup.js planRestore 檢查過的內容
+ * @param before 還原前的整包資料，存成本機快照（還原錯了可以再還原回去）
+ */
+export async function importAll(plan, before) {
+  await write(['kv', 'sessions'], st => {
+    if (before) st('kv').put(before, 'snapshot');
+    if (plan.program) st('kv').put(plan.program, 'program');
+    if (plan.settings) st('kv').put(plan.settings, 'settings');
+    for (const s of plan.sessions) st('sessions').put(s);
+  });
   notify({ full: true });   // 還原後整包對一次雲端（多的刪、少的補）
-  return data.sessions.length;
 }
 
 /** 請求永久儲存，降低 iOS 清掉本機資料的機會。回傳目前狀態。 */

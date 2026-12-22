@@ -8,8 +8,8 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { compareSets, suggest, stallAfterReduce, pinActive } from '../js/engine/review.js';
-import { nextTarget, historyFor } from '../js/engine/progression.js';
+import { compareSets, suggest, planNext } from '../js/engine/review.js';
+import { historyFor } from '../js/engine/progression.js';
 import { roundSessions, partSets, partStatus, PART_LIST } from '../js/engine/parts.js';
 import { zhName } from '../js/names.js';
 
@@ -49,11 +49,9 @@ function cardText(sg, ex) {
  */
 export function buildContext(data, sessionId, { recent = 4 } = {}) {
   const { program } = data;
-  const settings = data.settings || {};
   const sessions = [...data.sessions].sort((a, b) => String(a.start).localeCompare(String(b.start)));
   const s = sessions.find(x => x.id === sessionId);
   if (!s) throw new Error(`找不到場次 ${sessionId}`);
-  const bw = settings.bodyweightKg || null;
   const routine = program.routines.find(r => r.id === s.routineId) || null;
   const exDef = e => program.exercises?.[e.exId] || { name: e.name, unit: e.unit || '', kind: 'weighted' };
   const upTo = sessions.filter(x => String(x.start) <= String(s.start));   // 只看這場（含）以前
@@ -72,14 +70,12 @@ export function buildContext(data, sessionId, { recent = 4 } = {}) {
     }
     if (item && ex) {
       out.target = `${item.sets} 組 × 上限 ${item.repMax} 下`;
-      const r = nextTarget(item, ex, hist);
-      let st = { stalled: r.stalled, stallSessions: r.stallSessions };
-      if (item.reducedAt) st = stallAfterReduce(item, ex, hist);
-      if (st.stalled) out.stalled = `停滯 ${st.stallSessions} 場`;
+      const r = planNext(item, ex, hist);
+      if (r.stalled) out.stalled = `停滯 ${r.stallSessions} 場`;
       if (r.increase) out.next = `下一場加重 → ${r.needsStep ? '再加一格（級距未知）' : fmtW(r.nextWeight)}`;
       if (item.origSets) out.reduced = `減組中（原 ${item.origSets} 組）`;
-      if (pinActive(item, hist)) out.pinned = `下一場固定 ${fmtW(item.pin.weight)}（${item.pin.why === 'deload' ? '降重再爬' : '加回一組'}）`;
-      const card = cardText(suggest(item, ex, hist, { bodyweightKg: bw }), ex);
+      if (r.pinned === 'deload') out.pinned = `下一場固定 ${fmtW(r.nextWeight)}（降重再爬）`;
+      const card = cardText(suggest(item, ex, hist), ex);
       if (card) out.ruleCard = card;
     }
     return out;
@@ -119,7 +115,6 @@ export function buildContext(data, sessionId, { recent = 4 } = {}) {
     history,
     parts: { range: round.length ? `${String(round[0].start).slice(0, 10)}～${String(round[round.length - 1].start).slice(0, 10)}` : '', missing, list: parts },
     routines,
-    bodyweightKg: bw,
   };
 }
 

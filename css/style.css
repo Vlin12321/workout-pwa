@@ -77,7 +77,7 @@ main { max-width: 40rem; margin: 0 auto; }
 .ptarget { font-size: 1.0625rem; font-weight: 600; }
 
 select, input, textarea {
-  font: inherit; font-size: 1rem; color: var(--text); background: var(--raise); border: 1px solid transparent; border-radius: 0.5rem; padding: 0.5rem;
+  font: inherit; font-size: max(16px, 1rem); /* 小於 16px 時 iPhone 點進去會自動放大整頁 */ color: var(--text); background: var(--raise); border: 1px solid transparent; border-radius: 0.5rem; padding: 0.5rem;
 }
 textarea { width: 100%; resize: vertical; }
 .field { display: flex; gap: 0.5rem; align-items: center; }
@@ -156,7 +156,7 @@ small.en { display: block; font-size: 0.7812rem; font-weight: 400; color: var(--
 .set .idx { text-align: center; font-weight: 700; }
 .set .prev { color: var(--muted); font-size: 0.9375rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .set .bw { color: var(--muted); text-align: center; font-size: 0.9375rem; }
-.set input { width: 100%; text-align: center; font-size: 1.125rem; font-weight: 700; padding: 0.4375rem 2px; font-variant-numeric: tabular-nums; }
+.set input { width: 100%; text-align: center; font-size: max(16px, 1.125rem); font-weight: 700; padding: 0.4375rem 2px; font-variant-numeric: tabular-nums; }
 .chk { width: 2.875rem; height: 2.375rem; border-radius: 0.5rem; border: 0; background: var(--raise); color: var(--muted); font-size: 1.125rem; font-weight: 800; cursor: pointer; }
 .set.done { background: var(--done); }
 .set.done .chk { background: var(--up); color: #fff; }
@@ -204,7 +204,7 @@ small.en { display: block; font-size: 0.7812rem; font-weight: 400; color: var(--
 .cfg { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
 .cfg th { text-align: left; color: var(--muted); font-weight: 400; }
 .cfg td { padding: 0.1875rem 2px; border-top: 1px solid var(--line2); }
-.cfg input, .cfg select { width: 3.5rem; padding: 0.3125rem; font-size: 1rem; }
+.cfg input, .cfg select { width: 3.5rem; padding: 0.3125rem; font-size: max(16px, 1rem); }
 
 .toast {
   position: fixed; left: 50%; bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 4rem); transform: translateX(-50%);
@@ -225,7 +225,7 @@ small.en { display: block; font-size: 0.7812rem; font-weight: 400; color: var(--
 /* 動作選單（照 Strong 的運動頁） */
 .pk-top { position: sticky; top: -16px; z-index: 2; background: var(--sheet); margin: -16px -16px 0; padding: 1rem 1rem 0.375rem; }
 .pk-filters { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.5rem; }
-.pk-filters select { background: #1c2027; text-align: center; font-weight: 700; font-size: 0.9375rem; min-height: 2.5rem; }
+.pk-filters select { background: #1c2027; text-align: center; font-weight: 700; font-size: max(16px, 0.9375rem); min-height: 2.5rem; }
 .pk-letter { color: var(--muted); font-size: 1.0625rem; padding: 0.875rem 0 0.25rem; border-bottom: 1px solid var(--line2); scroll-margin-top: 9.375rem; }
 .pk-item { display: flex; gap: 0.875rem; align-items: center; width: calc(100% - 1.125rem); font: inherit; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line2); color: var(--text); padding: 0.625rem 0; cursor: pointer; }
 .pk-av { flex: none; width: 2.875rem; height: 2.875rem; border-radius: 0.625rem; background: var(--raise); display: flex; align-items: center; justify-content: center; font-size: 1.375rem; font-weight: 800; color: var(--muted); }
