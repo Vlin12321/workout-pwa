@@ -170,6 +170,12 @@ function itemFor(exId) {
 function renderStart() {
   const routines = S.program.routines;
   const nextId = nextRoutineId(routines, S.sessions);
+  const byName = S.settings.startSort === 'name';
+  // 日期：照輪替順序從「下一場」排到「剛練完」；名稱：照課表名稱
+  const i0 = Math.max(0, routines.findIndex(r => r.id === nextId));
+  const list = byName
+    ? [...routines].sort((a, b) => a.base.localeCompare(b.base, 'zh-Hant') || routines.indexOf(a) - routines.indexOf(b))
+    : routines.map((_, k) => routines[(i0 + k) % routines.length]);
   view().innerHTML = `
     ${bigTitle('開始鍛鍊')}
     ${S.draft ? `
@@ -180,16 +186,24 @@ function renderStart() {
           <button class="btn ghost" data-act="discard">放棄這場</button>
         </div>
       </div>` : `<div class="pad"><button class="btn primary wide" data-act="empty">開始一段空的鍛鍊</button></div>`}
-    <h2 class="sec-title">課表</h2>
-    <div class="tgrid">
-      ${routines.map(r => {
+    <div class="sec-row">
+      <h2 class="sec-title">課表</h2>
+      <div class="seg" role="group" aria-label="排序">
+        <button class="${byName ? '' : 'on'}" data-act="tsort" data-v="date">日期</button>
+        <button class="${byName ? 'on' : ''}" data-act="tsort" data-v="name">名稱</button>
+      </div>
+    </div>
+    <div class="tlist">
+      ${list.map(r => {
         const last = lastDateOf(r.id, S.sessions);
         const nInc = r.items.length ? planFor(r.id).filter(p => p.res.increase).length : 0;
         return `
         <div class="tcard ${r.id === nextId ? 'next' : ''}" data-act="preview" data-rid="${r.id}">
-          <div class="tc-title">${esc(r.base)}${r.id === nextId ? '<span class="tag blue">下一場</span>' : ''}</div>
+          <div class="tc-head">
+            <div class="tc-title">${esc(r.base)}${r.id === nextId ? '<span class="tag blue">下一場</span>' : ''}</div>
+            <div class="tc-foot">${ICON.clock}${last ? `${fmtDate(last, false)} · ${daysAgo(last)}` : '還沒練過'}${nInc ? `<span class="up-text"> · ↑${nInc}</span>` : ''}</div>
+          </div>
           <div class="tc-list">${esc(r.items.map(i => S.program.exercises[i.ex]?.name || i.ex).join(', ') || '（還沒有動作）')}</div>
-          <div class="tc-foot">${ICON.clock}${last ? daysAgo(last) : '還沒練過'}${nInc ? `<span class="up-text"> · ↑${nInc}</span>` : ''}</div>
         </div>`;
       }).join('')}
     </div>
@@ -1109,6 +1123,7 @@ document.addEventListener('click', async ev => {
   const ei = exEl ? Number(exEl.dataset.ei) : null;
 
   if (act === 'preview') openPreview(b.dataset.rid);
+  else if (act === 'tsort') { S.settings.startSort = b.dataset.v; await store.kvSet('settings', S.settings); renderStart(); }
   else if (act === 'empty') await startWorkout(null);
   else if (act === 'resume') { unlockAudio(); location.hash = '#/workout'; }
   else if (act === 'discard') { if (await ask('放棄進行中的訓練？已打勾的組也不會存。', '放棄這場', true)) await discardDraft(); }
