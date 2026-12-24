@@ -217,6 +217,9 @@ small.en { display: block; font-size: 0.7812rem; font-weight: 400; color: var(--
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; background: #1c2027; border-top: 1px solid var(--line2);
   padding-bottom: env(safe-area-inset-bottom);
 }
+/* iOS 收鍵盤後畫面偏移沒歸零時的補償（app.js fixViewport）；平常不套用 */
+html.vvfix .tabs, html.vvfix .rest, html.vvfix .toast, html.vvfix .sheet-bg { translate: 0 var(--vv); }
+html.vvfix .wbar { top: var(--vv); }
 .tabs a { flex: 1; height: var(--nav-h); color: #7d8793; text-decoration: none; font-size: 0.7812rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.1875rem; }
 .tabs a svg { width: 1.625rem; height: 1.625rem; }
 .tabs a.on { color: #fff; }

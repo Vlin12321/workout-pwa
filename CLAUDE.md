@@ -84,13 +84,14 @@ tests/                整個目錄只在本機（gitignore）：fixtures 是真�
 
 - `css/style.css` 一律用 rem（1px 邊框除外）：設定頁「文字大小」靠改 html 的 font-size 整體縮放，寫 px 的地方不會跟著縮。不要用 CSS zoom（測過版面會壞）。
 - 彈出框鎖背景用 `html.lock`（overflow:hidden），不要把 body 設 position:fixed（iPhone 主畫面 App 底部會露出色塊）。
+- iOS 收鍵盤後 `visualViewport.offsetTop` 可能不歸零，固定元素會整排上移（v0.3.7，app.js `fixViewport`／css `html.vvfix` 補償）。新增 position:fixed 或 sticky 的元素要一起加進 `html.vvfix` 那兩行；電腦上重現不了，用假的 offsetTop 測。
 
 ## 部署
 
 GitHub repo `Vlin12321/workout-pwa`（公開，Pages 免費版需要），Pages 從 main 根目錄出。
 `tests/` 不進 repo（見上）。repo 裡不放任何訓練資料，資料只在手機。
 
-## 目前狀態與待辦（2026-12-23，v0.3.6）
+## 目前狀態與待辦（2026-12-24，v0.3.7）
 
 企劃已同步到 v0.2.7（開頭「目前進度」一節＋「已確認的決定」表）。
 

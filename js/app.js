@@ -96,7 +96,7 @@ function openSheet(html, { full = false, center = false, keep = false, onAct } =
   const bg = document.createElement('div');
   bg.className = 'sheet-bg' + (full ? ' full' : '') + (center ? ' mid' : '');
   bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
-  const close = () => { if (!bg.isConnected) return; bg.remove(); lockScroll(false); };
+  const close = () => { if (!bg.isConnected) return; dropFocus(bg); bg.remove(); lockScroll(false); };
   bg.addEventListener('click', ev => {
     if (ev.target === bg) { if (!keep) { close(); onAct?.('dismiss', null, close); } return; }
     const b = ev.target.closest('[data-s]');
@@ -106,6 +106,38 @@ function openSheet(html, { full = false, center = false, keep = false, onAct } =
   lockScroll(true);
   return { el: bg, close };
 }
+
+// iOS 收起鍵盤後，畫面偏移（visualViewport.offsetTop）有時不歸零：底部分頁列會停在畫面中間、訓練標題列跑到畫面外。
+// 沒在打字時先輕推一下捲動讓它歸位；還是歪的就用 --vv 把固定元素移回來（css 的 html.vvfix）。
+const typing = () => !!document.activeElement?.matches?.('input, textarea, select');
+/** 換掉畫面前先讓裡面的輸入框失焦；輸入框直接被移除時 iOS 不一定會送失焦事件。 */
+function dropFocus(root) { if (typing() && root.contains(document.activeElement)) document.activeElement.blur(); }
+function fixViewport() {
+  const vv = window.visualViewport;
+  const off = vv && !typing() && Math.abs(vv.scale - 1) < 0.01 ? Math.round(vv.offsetTop) : 0;   // 雙指放大時的偏移是正常的
+  const root = document.documentElement;
+  root.classList.toggle('vvfix', off > 1);
+  root.style.setProperty('--vv', `${off > 1 ? off : 0}px`);
+}
+let vpTimer = null;
+function settleViewport() {
+  clearTimeout(vpTimer);
+  vpTimer = setTimeout(() => {   // 等鍵盤收完；換到另一個輸入框時不動
+    if (!typing() && window.visualViewport?.offsetTop > 1 && Math.abs(window.visualViewport.scale - 1) < 0.01) {
+      const y = window.scrollY;
+      window.scrollTo(0, y > 0 ? y - 1 : 1);
+      window.scrollTo(0, y);
+    }
+    requestAnimationFrame(fixViewport);
+  }, 350);
+}
+document.addEventListener('focusin', fixViewport);
+document.addEventListener('focusout', settleViewport);
+window.visualViewport?.addEventListener('resize', settleViewport);
+window.visualViewport?.addEventListener('scroll', () => {
+  if (document.documentElement.classList.contains('vvfix')) fixViewport();   // 已經在補：跟著更新，歸零就馬上拿掉
+  else settleViewport();
+});
 
 // 彈出框開著時鎖住背景：html／body overflow:hidden（iOS 16 起有效）＋框內 overscroll-behavior:contain。
 // 不用「把 body 固定住」的做法：iOS 主畫面 App 上會讓底部多出一條沒蓋到的色塊。
@@ -612,6 +644,7 @@ const wClass = (e, s) => {
 function renderWorkout() {
   const d = S.draft;
   if (!d) { location.hash = '#/'; return; }
+  dropFocus(view());
   view().innerHTML = `
     <div class="wbar">
       <button class="pill timer" data-act="timer" aria-label="自選計時器">⏱</button>
@@ -2134,6 +2167,7 @@ onReviews(list => { S.reviews = list; if (location.hash === '#/stats') renderSta
 // ---------------- 路由與事件 ----------------
 
 function render() {
+  dropFocus(view());
   const h = location.hash || '#/';
   const tab = h.startsWith('#/history') ? '#/history' : h.startsWith('#/stats') ? '#/stats' : h.startsWith('#/settings') ? '#/settings' : '#/';
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === tab));
@@ -2145,6 +2179,7 @@ function render() {
   else renderStart();
   tick();
   window.scrollTo(0, 0);
+  settleViewport();
 }
 
 document.addEventListener('click', async ev => {
